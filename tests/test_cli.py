@@ -1,0 +1,237 @@
+"""命令行的端到端行为：把命令翻译成事件的规则是否正确。
+
+对应验收判据 A1–A4、A7，以及 DESIGN 4.4 的「取消打钩后按当前时间重算」。
+"""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+import uuid
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from jot_todo.cli.main import main  # noqa: E402
+from jot_todo.core.clock import FixedClock  # noqa: E402
+
+TZ = timezone(timedelta(hours=8))
+
+
+def t(s: str) -> datetime:
+    return datetime.fromisoformat(s).replace(tzinfo=TZ)
+
+
+def workdir() -> Path:
+    """随机名字的数据目录（不用 tempfile.mkdtemp，理由见 test_store.workdir）。"""
+    base = Path(tempfile.gettempdir())
+    path = base / f"jot-cli-{os.getpid()}-{uuid.uuid4().hex[:10]}"
+    path.mkdir(parents=True, exist_ok=False)
+    return path
+
+
+class CliCase(unittest.TestCase):
+    """每个用例一个独立的数据目录 + 一台停在 09:00 的假时钟。"""
+
+    start = "2026-12-02 09:00"
+
+    def setUp(self) -> None:
+        self.home = workdir()
+        self.clock = FixedClock(t(self.start))
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.home, ignore_errors=True)
+
+    def jot(self, *argv: str) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = main(["--data-dir", str(self.home), *argv], clock=self.clock)
+        return code, out.getvalue(), err.getvalue()
+
+    def ok(self, *argv: str) -> str:
+        code, out, err = self.jot(*argv)
+        self.assertEqual(code, 0, f"命令失败：{argv} → {err}")
+        return out
+
+    def fails(self, *argv: str) -> str:
+        code, _, err = self.jot(*argv)
+        self.assertEqual(code, 1, f"本该报错却成功了：{argv}")
+        return err
+
+    def detail(self, task_id: str) -> dict:
+        return json.loads(self.ok("show", task_id, "--json"))
+
+
+class BasicFlow(CliCase):
+
+    def test_add_then_list(self) -> None:
+        self.assertIn("已记下 #1", self.ok("add", "写计概报告", "--ddl", "明天", "--imp", "4", "--est", "90"))
+        out = self.ok("list")
+        self.assertIn("写计概报告", out)
+        self.assertIn("★★★★☆", out)
+        self.assertIn("90m", out)
+
+    def test_add_parses_ddl(self) -> None:
+        self.ok("add", "a", "--ddl", "明天")
+        # 明天 = 12-03 23:59
+        self.assertEqual(self.detail("1")["best_before"], t("2026-12-03 23:59:59").isoformat())
+
+    def test_default_star_window_is_end_of_today(self) -> None:
+        """L1 默认窗口 = 今天 23:59:59（DESIGN 2.3）。"""
+        self.ok("add", "a")
+        self.ok("star", "1")
+        stars = self.detail("1")["stars"]
+        self.assertEqual(stars[0]["level"], 1)
+        self.assertEqual(stars[0]["expires_at"], t("2026-12-02 23:59:59").isoformat())
+
+    def test_l2_default_window_is_end_of_week(self) -> None:
+        """L2 = 本周日 23:59:59；2026-12-02 是周三，本周日是 12-06。"""
+        self.ok("add", "a")
+        self.ok("star", "1", "--level", "2")
+        self.assertEqual(self.detail("1")["stars"][0]["expires_at"],
+                         t("2026-12-06 23:59:59").isoformat())
+
+    def test_explicit_window(self) -> None:
+        self.ok("add", "a")
+        self.ok("star", "1", "--level", "3", "--window", "4h")
+        self.assertEqual(self.detail("1")["stars"][0]["expires_at"],
+                         t("2026-12-02 13:00").isoformat())
+
+
+class CommitLifecycle(CliCase):
+
+    def test_done_before_expiry_fulfils(self) -> None:
+        self.ok("add", "a")
+        self.ok("star", "1", "--level", "2")
+        self.clock.advance(hours=2)
+        out = self.ok("done", "1")
+        self.assertIn("承诺达成", out)
+        star = self.detail("1")["stars"][0]
+        self.assertEqual(star["result"], "fulfilled")
+        self.assertEqual(star["settled_at"], t("2026-12-02 11:00").isoformat())
+
+    def test_expired_promise_is_settled_on_next_command(self) -> None:
+        """A5：窗口过了之后，下一次命令开头把星标结算成违约。"""
+        self.ok("add", "a")
+        self.ok("star", "1", "--level", "3", "--window", "4h")   # 13:00 到期
+        self.clock.advance(hours=5)                                # → 14:00
+
+        code, out, err = self.jot("list")
+        self.assertEqual(code, 0)
+        self.assertIn("已结算 1 条到期星标，违约 +1", out)
+
+        star = self.detail("1")["stars"][0]
+        self.assertEqual(star["result"], "missed")
+        # 记账时刻是原到期时刻，不是现在
+        self.assertEqual(star["settled_at"], t("2026-12-02 13:00").isoformat())
+
+    def test_same_level_restar_is_reschedule_not_breach(self) -> None:
+        """A4：同等级再星标 = 改期，旧记录 superseded，违约不增加。"""
+        self.ok("add", "a")
+        self.ok("star", "1", "--level", "1")
+        self.clock.advance(hours=1)
+        self.ok("star", "1", "--level", "1")
+
+        stars = self.detail("1")["stars"]
+        self.assertEqual([s["result"] for s in stars], ["superseded", "active"])
+
+    def test_multi_level_coexist(self) -> None:
+        """A3：L1 与 L2 并存。"""
+        self.ok("add", "a")
+        self.ok("star", "1", "--level", "2")
+        self.ok("star", "1", "--level", "1")
+        results = [s["result"] for s in self.detail("1")["stars"]]
+        self.assertEqual(results, ["active", "active"])
+
+    def test_unstar_is_cancelled_not_breach(self) -> None:
+        self.ok("add", "a")
+        self.ok("star", "1", "--level", "2")
+        self.ok("unstar", "1")
+        self.assertEqual(self.detail("1")["stars"][0]["result"], "cancelled")
+
+    def test_undone_after_expiry_becomes_breach(self) -> None:
+        """A7：打钩后又取消，且窗口已过 → 改判违约，洗不掉。"""
+        self.ok("add", "a")
+        self.ok("star", "1", "--level", "3", "--window", "4h")   # 13:00 到期
+        self.ok("done", "1")                                       # 09:00 完成 → 达成
+        self.assertEqual(self.detail("1")["stars"][0]["result"], "fulfilled")
+
+        self.clock.advance(hours=5)                                # 14:00
+        out = self.ok("undone", "1")
+        self.assertIn("改判为违约", out)
+        star = self.detail("1")["stars"][0]
+        self.assertEqual(star["result"], "missed")
+        self.assertEqual(star["settled_at"], t("2026-12-02 13:00").isoformat())
+
+    def test_undone_inside_window_restores_active(self) -> None:
+        self.ok("add", "a")
+        self.ok("star", "1", "--level", "2")
+        self.ok("done", "1")
+        self.clock.advance(hours=1)
+        self.assertIn("恢复为有效", self.ok("undone", "1"))
+        self.assertEqual(self.detail("1")["stars"][0]["result"], "active")
+
+
+class Rejections(CliCase):
+
+    def test_unknown_task(self) -> None:
+        self.assertIn("找不到任务", self.fails("done", "99"))
+
+    def test_l3_requires_window(self) -> None:
+        self.ok("add", "a")
+        self.assertIn("必须用 --window", self.fails("star", "1", "--level", "3"))
+
+    def test_window_in_the_past_is_rejected(self) -> None:
+        self.ok("add", "a")
+        self.assertIn("必须晚于现在", self.fails("star", "1", "--level", "3", "--window", "0m"))
+
+    def test_cannot_star_a_finished_task(self) -> None:
+        self.ok("add", "a")
+        self.ok("done", "1")
+        self.assertIn("已完成", self.fails("star", "1"))
+
+    def test_cannot_finish_twice(self) -> None:
+        self.ok("add", "a")
+        self.ok("done", "1")
+        self.assertIn("已经完成", self.fails("done", "1"))
+
+    def test_undone_without_done(self) -> None:
+        self.ok("add", "a")
+        self.assertIn("还没完成", self.fails("undone", "1"))
+
+    def test_bad_time_spec(self) -> None:
+        self.assertIn("看不懂这个时间", self.fails("add", "a", "--ddl", "下辈子"))
+
+
+class JsonOutput(CliCase):
+
+    def test_list_json_is_pure_json(self) -> None:
+        """加了 --json 时，结算摘要要走 stderr，stdout 必须是纯 JSON。"""
+        self.ok("add", "a")
+        self.ok("star", "1", "--level", "3", "--window", "4h")
+        self.clock.advance(hours=5)
+
+        code, out, err = self.jot("list", "--json")
+        self.assertEqual(code, 0)
+        self.assertIn("已结算", err)          # 摘要去了 stderr
+        payload = json.loads(out)              # stdout 仍然可以被解析
+        self.assertEqual(payload[0]["title"], "a")
+        self.assertEqual(payload[0]["stars"], [])  # 星标已到期，不再是「有效」
+
+    def test_list_star_filter(self) -> None:
+        self.ok("add", "有星标的")
+        self.ok("add", "没星标的")
+        self.ok("star", "1")
+        payload = json.loads(self.ok("list", "--star", "--json"))
+        self.assertEqual([row["title"] for row in payload], ["有星标的"])
+
+
+if __name__ == "__main__":
+    unittest.main()

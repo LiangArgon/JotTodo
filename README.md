@@ -64,7 +64,16 @@ python examples/demo_step1.py
 python -m unittest discover -s tests -t tests
 ```
 
-当前 20 条，覆盖半开区间的四个边界（许下前一秒 / 许下那一刻 / 到期的前一微秒 / 正好到期）、结算幂等、堆中残留跳过、多等级独立到期、naive 时间拒绝。
+当前 47 条，覆盖半开区间的四个边界（许下前一秒 / 许下那一刻 / 到期的前一微秒 / 正好到期）、结算幂等、堆中残留跳过、多等级独立到期、naive 时间拒绝，以及命令行的端到端流程与各类报错。
+
+#### 第 2 步：能真的用了
+
+- 事件日志 `events.jsonl` 只追加，状态由**重放**得到；每 200 条落一次快照，读取时「快照 + 增量重放」；
+- 一条命令要么全生效、要么全不生效：事件先攒在内存，命令正常结束才落盘，中途报错整批丢弃；
+- 七个命令：`add` `list` `show` `star` `unstar` `done` `undone`；
+- 命令行支持 `--json`（机器可读，给测试和示例用），结算摘要会改走 stderr，不污染 JSON。
+
+演示：直接看 [examples/session_step2.md](examples/session_step2.md)，那是一段原样记录的终端会话。
 
 
 ---
@@ -98,20 +107,34 @@ python -m unittest discover -s tests -t tests
 
 ### 安装
 
+不需要安装。克隆下来就能跑：
+
 ```bash
 git clone <仓库地址>
 cd JotTodo
-# 可选：独立环境
-python -m venv .venv
 ```
 
-### 启动
+三种启动方式，任选一种：
+
+| 方式 | 命令 | 说明 |
+|---|---|---|
+| 仓库自带启动脚本（Windows） | `jot.cmd add "写报告" --ddl 明天` | 零配置，脚本内部把 `src` 加进 `PYTHONPATH` |
+| 模块方式（任意系统） | `python -m jot_todo add "写报告" --ddl 明天` | 需要 `PYTHONPATH=src`（PowerShell：`$env:PYTHONPATH="src"`） |
+| 装成全局命令 | `python -m pip install -e .` 之后直接 `jot add ...` | 装完在任何目录都能用 |
+
+数据默认存在 `~/.jottodo/`，可用环境变量 `JOTTODO_HOME` 或 `--data-dir` 指到别处（试用时建议指到临时目录）。
+
+### 最小使用示例
 
 ```bash
-python -m jot_todo --help
+jot add "写计概大作业" --ddl 明天 --imp 4 --est 90   # 记一条
+jot star 1 --level 1                                 # 今天做完（承诺）
+jot list                                             # 看清单
+jot done 1                                           # 打钩
+jot show 1                                           # 看这条的承诺流水
 ```
 
-【待填：第 2 步补全安装步骤与最小使用示例】
+一次真实会话的完整记录见 [examples/session_step2.md](examples/session_step2.md)。
 
 ---
 

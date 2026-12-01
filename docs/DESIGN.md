@@ -26,6 +26,7 @@
 | v0.2 | 砍掉**重复任务**功能 | 用户要求 |
 | v0.3 | 项目更名 `TallyTodo` → `Jotter`，命令名 `todo` → `jot`：强调「随手记、方便」，类比中学生课桌上的记作业本 | 用户要求 |
 | v0.4 | 项目定名 `JotTodo`（`jot` + `todo`），命令名仍为 `jot`；确认「上午 = 13:30、下午 = 18:30」 | 用户定名 |
+| v0.5 | 第 2 步实现：取消 `star_overwrite` 事件（同级改期统一由 `star_settle(superseded)` 表达）；任务 id 改为整数 | 实现修订 |
 
 ---
 
@@ -138,15 +139,16 @@ active(star, now)  ⟺  star.set_at <= now < star.expires_at
 | `task_done` | `task, done_at, done_at_source, spend_min?` | 打钩；`done_at_source` 为 `auto` 或 `manual` |
 | `task_undone` | `task` | 取消打钩 |
 | `task_rm` | `task, confirmed` | 软删除（触发相关星标结算为 `abandoned`） |
-| `star_add` | `star, task, level, window_spec, expires_at` | 许下承诺 |
-| `star_overwrite` | `star, by` | 同级改期，旧记录被取代 |
-| `star_settle` | `star, result, settled_at, reason` | 结算结果落盘 |
+| `star_add` | `star, task, level, window_spec, set_at, expires_at` | 许下承诺 |
+| `star_settle` | `star, result, settled_at, reason` | 结算结果落盘（`fulfilled / missed / cancelled / abandoned / superseded`，也可写回 `active` 表示撤销结算） |
 
 约定：
 
 - 每条事件都带 `seq`（自增整数）和 `at`（写入时刻，UTC ISO8601 带偏移）。
-- **`star_settle` 是「当前状态的声明」，不是一次性动作**：同一条星标可以有多条 `settle` 事件（到期结算后又被补记改判、取消打钩后重算等），**以最后一条为准**。
+- **`star_settle` 是「当前状态的声明」，不是一次性动作**：同一条星标可以有多条 `settle` 事件（到期结算后又被补记改判、取消打钩后重算、同级改期等），**以最后一条为准**。
   - 这样设计的好处：日志保持只追加，撤销与改判都无需修改历史，统计按每条星标的最终状态去重即可。
+  - 因此不再单独设「改期」事件类型：同级改期就是给旧星标写一条 `result=superseded` 的结算，再追加一条新的 `star_add`。
+- 任务 id 用**整数**（`1`、`2`…），星标 id 用 `s1`、`s2`…：命令行的目的是随手敲，`jot done 3` 比 `jot done t-7a1f` 快。
 - `star_settle` 必须持久化。原因：统计要按「结算发生的时刻」分桶，不能每次重新推演，否则分桶会漂。
 
 ### 3.2 快照
@@ -374,6 +376,16 @@ jot report --week --out report.md
 jot config [--stats on|off]
 ```
 
+### 6.0 实现进度
+
+| 命令 | 状态 |
+|---|---|
+| `add` `list` `show` `star` `unstar` `done` `undone` | ✅ 第 2 步已实现 |
+| `edit` `rm` | 第 3 步 |
+| `--at` 补记、`--spend` | 第 3 步 |
+| 完整词条表（本周X / 时段词 / N 天后） | 第 3 步（当前只有 4h / 今天 / 明天 / 后天 / 日期） |
+| `report` `config` | 第 4 步 |
+
 ### 6.1 输出与退出码约定
 
 - 默认输出给人看的表格；`--json` 输出机器可读结果（测试与 `examples/` 用它）。
@@ -418,10 +430,10 @@ JotTodo/
 |---|---|---|
 | 哈希表 / 字典索引 | 任务与星标按 id 检索 O(1) | `core/settle.py` `StarBook._stars` |
 | 最小堆（优先队列） | 到期结算只处理到期项 O(k log n)，对比全表 O(n)；堆中残留惰性丢弃 | `core/settle.py` `StarBook.settle()` |
-| 事件溯源（追加日志 + 重放） | 撤销、改判、状态可审计；`settle` 多次写入取最后一条 | 【待填（第 2 步）】 |
+| 事件溯源（追加日志 + 重放） | 撤销、改判、状态可审计；`settle` 多次写入取最后一条 | `core/state.py` `State.apply()`、`store/session.py` |
 | 半开区间的边界判定 | `set_at <= now < expires_at`，正好到点即失效 | `core/model.py` `is_active()` |
 | 分桶聚合与**最终状态去重** | 周报按 ISO 周、月报按自然月；同一星标多条 settle 取最新 | 【待填（第 4 步）】 |
-| 排序与比较键 | 列表按「剩余时间 ÷ 预估用时」排序，优先列出风险高的 | 【待填（第 2 步）】 |
+| 排序与比较键 | 列表按「剩余时间 ÷ 预估用时」排序，优先列出风险高的 | `cli/main.py` `sort_key()` |
 | 规则表驱动的字符串解析 | 日期词 × 时段词组合解析 | 【待填（第 3 步）】 |
 | 分层与依赖单向 | `core/` 不触碰 I/O，时间经 `Clock` 注入，测试可拨表 | `core/clock.py` `FixedClock` |
 
