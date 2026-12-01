@@ -336,22 +336,49 @@ class StepThreeCommands(CliCase):
         self.assertFalse(self.detail("1")["deleted"])
         self.assertEqual(self.detail("1")["stars"][0]["result"], "active")
 
-    def test_rm_with_yes_abandons_promise(self) -> None:
-        """A8：确认删除后，有效星标结算为 abandoned 并计违约。"""
+    def test_rm_with_yes_cancels_promise(self) -> None:
+        """A8：删除任务 = 撤回承诺，记作 cancelled，**不计违约**（v0.7 起）。"""
         self.ok("add", "a")
         self.ok("star", "1", "--level", "2")
         out = self.ok("rm", "1", "--yes")
-        self.assertIn("违约合计 +1", out)
+        self.assertIn("取消不算违约", out)
 
         detail = self.detail("1")
         self.assertTrue(detail["deleted"])
-        self.assertEqual(detail["stars"][0]["result"], "abandoned")
+        self.assertEqual(detail["stars"][0]["result"], "cancelled")
+
+    def test_rm_does_not_add_breach(self) -> None:
+        """删除带星标的任务不会让违约数增加。"""
+        self.ok("add", "留着")
+        self.ok("add", "删掉")
+        self.ok("star", "2", "--level", "1")
+        self.ok("rm", "2", "--yes")
+
+        detail = self.detail("2")
+        self.assertEqual(detail["stars"][0]["result"], "cancelled")
+        self.assertNotEqual(detail["stars"][0]["result"], "missed")
+        self.assertNotEqual(detail["stars"][0]["result"], "abandoned")
 
     def test_rm_interactive_confirm(self) -> None:
         self.ok("add", "a")
         code, out, _ = self.jot_with_stdin(FakeTty("y\n"), "rm", "1")
         self.assertEqual(code, 0, out)
         self.assertIn("已删除", out)
+
+    def test_rm_confirm_accepts_one_for_yes(self) -> None:
+        """确认时输入 1 等于 y。"""
+        self.ok("add", "a")
+        code, out, _ = self.jot_with_stdin(FakeTty("1\n"), "rm", "1")
+        self.assertEqual(code, 0, out)
+        self.assertIn("已删除", out)
+
+    def test_rm_confirm_accepts_zero_for_no(self) -> None:
+        """确认时输入 0 等于 n。"""
+        self.ok("add", "a")
+        code, out, _ = self.jot_with_stdin(FakeTty("0\n"), "rm", "1")
+        self.assertEqual(code, 2)
+        self.assertIn("已取消", out)
+        self.assertFalse(self.detail("1")["deleted"])
 
     def test_rm_interactive_cancel(self) -> None:
         self.ok("add", "a")

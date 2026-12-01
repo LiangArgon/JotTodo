@@ -98,12 +98,13 @@ class StarConstruction(unittest.TestCase):
 
 class BreachClassification(unittest.TestCase):
 
-    def test_missed_and_abandoned_are_breaches(self) -> None:
+    def test_missed_is_the_only_breach(self) -> None:
+        """违约只有一种：到期没做完（DESIGN 5.2 / v0.7）。"""
         self.assertTrue(is_breach(star(result=StarResult.MISSED)))
-        self.assertTrue(is_breach(star(result=StarResult.ABANDONED)))
+        self.assertFalse(is_breach(star(result=StarResult.ABANDONED)))
 
     def test_superseded_and_cancelled_are_not_breaches(self) -> None:
-        """改期与手动取消不算违约，只计入达成率分母（DESIGN 5.3）。"""
+        """改期、手动取消、删除任务都不算违约，只计入承诺数（DESIGN 5.2）。"""
         self.assertFalse(is_breach(star(result=StarResult.SUPERSEDED)))
         self.assertFalse(is_breach(star(result=StarResult.CANCELLED)))
         self.assertFalse(is_breach(star(result=StarResult.FULFILLED)))

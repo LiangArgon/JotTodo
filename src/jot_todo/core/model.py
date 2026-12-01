@@ -47,15 +47,17 @@ class StarResult(str, Enum):
     ABANDONED = "abandoned"    # 任务被删除，算违约
 
 
-#: 计入「违约」的结果（统计口径 5.2）
-BREACH_RESULTS: tuple[StarResult, ...] = (StarResult.MISSED, StarResult.ABANDONED)
+#: 计入「违约」的结果：**只有「到期没做完」这一种**（DESIGN 5.2 / v0.7）
+#: 手动取消、删除任务都只是「撤回承诺」，不计违约；`abandoned` 仅为兼容旧日志保留，
+#: 从 v0.7 起不再产生。
+BREACH_RESULTS: tuple[StarResult, ...] = (StarResult.MISSED,)
 
 #: 计入「承诺数 N」（达成率分母）的结果（统计口径 5.2）
 COMMITMENT_RESULTS: tuple[StarResult, ...] = (
     StarResult.FULFILLED,
     StarResult.MISSED,
-    StarResult.ABANDONED,
     StarResult.CANCELLED,
+    StarResult.ABANDONED,  # 历史遗留
 )
 
 

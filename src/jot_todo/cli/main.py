@@ -35,6 +35,9 @@ from . import format as fmt
 
 PROG = "jot"
 
+#: 删除确认可以接受的「是」：y / yes / 1 / 是（「否」是除这些以外的一切，含直接回车）
+CONFIRM_YES = frozenset({"y", "yes", "1", "是", "确认"})
+
 
 class UserError(Exception):
     """可以直接展示给用户的错误。"""
@@ -425,13 +428,13 @@ def cmd_rm(session: Session, args: argparse.Namespace) -> int:
     active = session.state.stars.active_for_task(task.task_id, now)
     print(f"将删除 #{task.task_id}「{task.title}」")
     if active:
-        print(f"  连带结算 {len(active)} 条仍然有效的星标：")
+        print(f"  连带撤回 {len(active)} 条仍然有效的承诺：")
         for star in active:
             print(
                 f"    L{int(star.level)}「{star.level.label}」"
-                f"{fmt.fmt_dt(star.expires_at)} 到期 → 违约 +1"
+                f"{fmt.fmt_dt(star.expires_at)} 到期 → 记作「取消」"
             )
-        print(f"  违约合计 +{len(active)}（删掉承诺过的任务是逃不掉的，DESIGN 5.3）")
+        print("  取消不算违约，但会计入承诺数，达成率会受影响（DESIGN 5.2）")
 
     if not args.yes:
         # 非交互环境（管道、脚本、CI）没有 stdin 可问，直接拒绝，避免误删（A16）
@@ -439,16 +442,17 @@ def cmd_rm(session: Session, args: argparse.Namespace) -> int:
             print("错误：非交互环境删除必须加 --yes", file=sys.stderr)
             return 2
         try:
-            answer = input("确认删除？[y/N] ")
+            answer = input("确认删除？[y/N]（也可以输入 1 表示是、0 表示否） ")
         except EOFError:
             print("错误：没有读到输入，删除已取消", file=sys.stderr)
             return 2
-        if answer.strip().lower() not in ("y", "yes", "是"):
+        if answer.strip().lower() not in CONFIRM_YES:
             print("已取消，什么都没删")
             return 2
 
     for star in active:
-        emit_settle(session, star, StarResult.ABANDONED, now, "task_removed")
+        # 删除任务 = 撤回承诺，与手动 unstar 同性质：不计违约（DESIGN 4.5 / 5.2）
+        emit_settle(session, star, StarResult.CANCELLED, now, "task_removed")
     session.emit(TASK_RM, task=task.task_id, confirmed=True)
     print(f"已删除 #{task.task_id}")
     return 0
