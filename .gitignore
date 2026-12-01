@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+
+# 测试
+.pytest_cache/
+.coverage
+htmlcov/
+
+# 运行时数据（本地事件日志与快照，不进仓库）
+.startodo/
+*.jsonl
+!examples/*.jsonl
+
+# 编辑器
+.vscode/
+.idea/
+.DS_Store
