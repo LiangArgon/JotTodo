@@ -1,4 +1,4 @@
-# StarTodo 设计文档
+# TallyTodo 设计文档
 
 > 版本：v0.2（第 0 步：口径冻结 · 修订一）
 > 本文件是**开发与阅卷的唯一依据**。代码以本文档为准；文档与代码冲突时，先改文档再改代码。
@@ -146,7 +146,7 @@ active(star, now)  ⟺  star.set_at <= now < star.expires_at
 
 ### 3.4 存储位置
 
-默认 `~/.startodo/`，可用环境变量 `STARTODO_HOME` 或 `--data-dir` 覆盖。测试一律用临时目录。
+默认 `~/.tally/`，可用环境变量 `TALLY_HOME` 或 `--data-dir` 覆盖。测试一律用临时目录。
 
 ### 3.5 时间与时区
 
@@ -341,7 +341,7 @@ todo config                 # 查看当前配置
 
 ## 6. 命令行接口
 
-统一入口：`todo`（或 `python -m star_todo`）。
+统一入口：`todo`（或 `python -m tally_todo`）。
 
 ```
 todo add "写计概报告" --ddl 周五 --imp 4 --est 90
@@ -370,8 +370,8 @@ todo config [--stats on|off]
 ## 7. 分层与目录
 
 ```
-StarTodo/
-├── src/star_todo/
+TallyTodo/
+├── src/tally_todo/
 │   ├── core/        # 纯逻辑，零 I/O、零 datetime.now()（时钟注入）
 │   │   ├── model.py       Task / Star 与状态常量
 │   │   ├── clock.py       时间源
