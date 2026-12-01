@@ -200,7 +200,49 @@ ID  标题          ddl          重要   预估  状态    星标
 
 ---
 
-## 7. 数据存在哪、怎么清空重来
+## 7. 每次都要敲 `.\jot.cmd` 很烦？两行解决
+
+PowerShell 支持在启动时加载一段自己的脚本（`$PROFILE`）。在里头放一个叫 `jot` 的函数，以后**任何目录**下都能直接敲 `jot`。
+
+### 一次性设置（三条命令，复制粘贴执行）
+
+```powershell
+New-Item -ItemType Directory -Force -Path (Split-Path $PROFILE) | Out-Null
+Add-Content -Path $PROFILE -Value 'function jot { & "D:\User\Desktop\学习资料\计概\计概大作业\JotTodo\jot.cmd" @args }' -Encoding utf8
+. $PROFILE
+```
+
+### 验证
+
+```powershell
+jot -h
+```
+
+能看到命令列表就成功了。**之后新开的 PowerShell 窗口都会自动生效**，在任何目录下都能用：
+
+```powershell
+jot add "写计概报告" --ddl 明天 --imp 4 --est 90
+```
+
+### 撤销
+
+```powershell
+notepad $PROFILE
+```
+
+把 `function jot { ... }` 那一行删掉，保存即可。或者干脆 `Remove-Item $PROFILE`。
+
+### 说明
+
+- 只对 **PowerShell** 有效；在 `cmd.exe` 里仍然要用 `.\jot.cmd`。
+- 这段设置**只加一次**。如果执行了两遍，打开 `$PROFILE` 会看到两行相同的函数，删掉一行即可。
+- 上面的仓库路径写死了。**以后如果挪了文件夹，这一行要跟着改。**
+- 如果提示「无法加载文件 ... 因为在此系统上禁止运行脚本」，执行一次：
+  `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`
+
+---
+
+## 8. 数据在哪、怎么清空重来
 
 数据默认在：
 
@@ -230,7 +272,7 @@ $env:JOTTODO_HOME="$env:TEMP\jot_try"
 
 ---
 
-## 8. 现在还不能做的事（后面几步会补）
+## 9. 现在还不能做的事（后面几步会补）
 
 | 想做的事 | 状态 |
 |---|---|
