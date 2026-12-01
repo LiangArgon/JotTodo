@@ -136,6 +136,8 @@ jot show 1                                           # 看这条的承诺流水
 
 一次真实会话的完整记录见 [examples/session_step2.md](examples/session_step2.md)。
 
+> 第一次用命令行？看 [docs/USAGE.md](docs/USAGE.md)：从哪里打开终端、每条命令什么意思、参数怎么写、报错怎么对照处理。
+
 ---
 
 ## 4. 功能展示
