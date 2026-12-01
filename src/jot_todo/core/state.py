@@ -64,11 +64,21 @@ class State:
             )
         elif kind == TASK_EDIT:
             task = self.task(event["task"])
-            setattr(task, event["field"], event["value"])
+            field = event["field"]
+            value = event["value"]
+            # 事件里存的是 JSON 可表达的值，回到对象时要还原类型
+            if field == "ddl":
+                value = dt(value) if value else None
+            elif field in ("imp", "est_min", "spend_min"):
+                value = int(value) if value is not None else None
+            setattr(task, field, value)
         elif kind == TASK_DONE:
             task = self.task(event["task"])
             task.done_at = dt(event["done_at"])
             task.done_at_source = event.get("done_at_source", "auto")
+            task.spend_min = (
+                int(event["spend_min"]) if event.get("spend_min") is not None else None
+            )
         elif kind == TASK_UNDONE:
             task = self.task(event["task"])
             task.done_at = None
@@ -134,6 +144,7 @@ class State:
                     "est_min": t.est_min,
                     "done_at": t.done_at.isoformat() if t.done_at else None,
                     "done_at_source": t.done_at_source,
+                    "spend_min": t.spend_min,
                     "deleted": t.deleted,
                     "tags": list(t.tags),
                 }
@@ -169,6 +180,7 @@ class State:
                 done_at=dt(row["done_at"]) if row.get("done_at") else None,
                 deleted=bool(row.get("deleted", False)),
                 tags=tuple(row.get("tags") or ()),
+                spend_min=int(row["spend_min"]) if row.get("spend_min") is not None else None,
             )
             task.done_at_source = row.get("done_at_source")
             state.tasks[task.task_id] = task

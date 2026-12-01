@@ -14,12 +14,22 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
 from ..core import parse
 from ..core.model import StarLevel, StarResult, is_breach
-from ..core.state import STAR_ADD, STAR_SETTLE, TASK_ADD, TASK_DONE, TASK_UNDONE, State
+from ..core.state import (
+    STAR_ADD,
+    STAR_SETTLE,
+    TASK_ADD,
+    TASK_DONE,
+    TASK_EDIT,
+    TASK_RM,
+    TASK_UNDONE,
+    State,
+)
 from ..store.session import Session
 from . import format as fmt
 
@@ -40,11 +50,21 @@ def require_task(session: Session, raw_id: str):
         raise UserError(exc.args[0] if exc.args else "找不到该任务") from None
 
 
-def parse_time(spec: str, now, what: str):
+def parse_time(spec: str, now, what: str, forward: bool = True) -> parse.Resolved:
+    """解析时间词条；看不懂就转成用户能读的错误。顺延之类的提示直接给出。
+
+    `forward=False` 用于补记（`done --at`）：过去的时刻按过去算，不会被推到明年。
+    """
     try:
-        return parse.resolve(spec, now)
+        resolved = parse.resolve(spec, now, forward=forward)
     except ValueError as exc:
         raise UserError(f"{what}：{exc}") from None
+    if resolved.has_note:
+        print(f"提示：{resolved.note}", file=sys.stderr)
+    return resolved
+
+
+FIELD_LABEL = {"title": "标题", "ddl": "ddl", "imp": "重要程度", "est_min": "预估用时"}
 
 
 def sort_key(task, session: Session, now):
@@ -72,7 +92,9 @@ def emit_settle(session: Session, star, result: StarResult, settled_at, reason: 
 
 def cmd_add(session: Session, args: argparse.Namespace) -> int:
     now = session.now()
-    ddl = parse_time(args.ddl, now, "--ddl") if args.ddl else None
+    ddl = parse_time(args.ddl, now, "--ddl").moment if args.ddl else None
+    if ddl is not None and ddl < now:
+        print(f"提示：ddl {fmt.fmt_dt(ddl)} 已经过去了，记下来没问题，但这条一出生就超期", file=sys.stderr)
     task_id = session.state.next_task_id()
     session.emit(
         TASK_ADD,
@@ -164,6 +186,7 @@ def cmd_show(session: Session, args: argparse.Namespace) -> int:
                     "estimate_minutes": task.est_min,
                     "done_at": task.done_at.isoformat() if task.done_at else None,
                     "done_at_source": task.done_at_source,
+                    "spend_min": task.spend_min,
                     "deleted": task.deleted,
                     "stars": [
                         {
@@ -194,6 +217,8 @@ def cmd_show(session: Session, args: argparse.Namespace) -> int:
     if task.done_at:
         source = "补记" if task.done_at_source == "manual" else "当场打钩"
         print(f"  完成    {fmt.fmt_dt(task.done_at)}（{source}）")
+        if task.spend_min:
+            print(f"  实际用时 {task.spend_min}m")
     if not stars:
         print("  星标    （没有许过承诺）")
         return 0
@@ -218,9 +243,12 @@ def cmd_star(session: Session, args: argparse.Namespace) -> int:
 
     level = StarLevel(args.level)
     try:
-        expires = parse.resolve_window(args.window, level, now)
+        resolved = parse.resolve_window(args.window, level, now)
     except ValueError as exc:
         raise UserError(str(exc)) from None
+    if resolved.has_note:
+        print(f"提示：{resolved.note}", file=sys.stderr)
+    expires = resolved.moment
 
     superseded = [
         old
@@ -267,17 +295,66 @@ def cmd_done(session: Session, args: argparse.Namespace) -> int:
     now = session.now()
     task = require_task(session, args.id)
     if task.done_at is not None:
-        raise UserError(f"#{task.task_id} 已经完成了（要改完成时间请先 `{PROG} undone {task.task_id}`）")
+        raise UserError(
+            f"#{task.task_id} 已经完成了"
+            f"（要改完成时间请先 `{PROG} undone {task.task_id}`）"
+        )
 
-    session.emit(TASK_DONE, task=task.task_id, done_at=now.isoformat(), done_at_source="auto")
-    print(f"✓ 完成「{task.title}」")
+    if getattr(args, "at", None):
+        # 补记是面向过去的，不能让「今年已过去」被推到明年
+        done_at = parse_time(args.at, now, "--at", forward=False).moment
+        source = "manual"
+        # DESIGN 4.3：不能填未来，也不能早于任务创建时刻
+        if done_at > now:
+            raise UserError(
+                f"完成时刻不能是未来（现在 {now:%m-%d %H:%M}，"
+                f"--at 解析得到 {done_at:%m-%d %H:%M}）"
+            )
+        if done_at < task.created_at:
+            raise UserError(
+                f"完成时刻不能早于任务创建时刻"
+                f"（这条记于 {task.created_at:%m-%d %H:%M}，"
+                f"--at 解析得到 {done_at:%m-%d %H:%M}）"
+            )
+    else:
+        done_at = now
+        source = "auto"
+
+    spend = getattr(args, "spend", None)
+    if spend is not None and spend <= 0:
+        raise UserError("--spend 必须是正数分钟")
+
+    session.emit(
+        TASK_DONE,
+        task=task.task_id,
+        done_at=done_at.isoformat(),
+        done_at_source=source,
+        spend_min=spend,
+    )
+    head = f"✓ 完成「{task.title}」"
+    if source == "manual":
+        head += f"（补记于 {done_at:%m-%d %H:%M}）"
+    print(head)
 
     for star in session.state.stars.for_task(task.task_id):
-        if star.result is not StarResult.ACTIVE:
-            continue
-        # 能走到这里说明还没到期（到期的已在 settle_due 里结算成 missed）
-        emit_settle(session, star, StarResult.FULFILLED, now, "done")
-        print(f"  L{int(star.level)}「{star.level.label}」承诺达成 ✓")
+        label = f"L{int(star.level)}「{star.level.label}」"
+        if star.result is StarResult.ACTIVE:
+            if done_at < star.expires_at:
+                emit_settle(session, star, StarResult.FULFILLED, done_at, "done")
+                print(f"  {label}承诺达成 ✓")
+            else:  # 兜底：正常情况下到期项已在 settle_due 里结算过
+                emit_settle(session, star, StarResult.MISSED, star.expires_at, "expired")
+                print(f"  {label}窗口已过，仍是违约")
+        elif star.result is StarResult.MISSED and done_at < star.expires_at:
+            # 补记的完成时刻落在窗口内 → 改判为达成（DESIGN 4.3 第 3 条）
+            emit_settle(session, star, StarResult.FULFILLED, done_at, "backdated")
+            print(f"  {label}补记时间在窗口内，已改判为达成 ✓")
+        elif star.result is StarResult.MISSED:
+            # 补记的时间也在窗口外：如实说明救不回来，别让人以为补记能洗白
+            print(
+                f"  {label}窗口 {fmt.fmt_dt(star.expires_at)} 就到期了，"
+                f"补记的 {fmt.fmt_dt(done_at)} 仍然在外 → 仍记违约"
+            )
     return 0
 
 
@@ -304,6 +381,79 @@ def cmd_undone(session: Session, args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_edit(session: Session, args: argparse.Namespace) -> int:
+    now = session.now()
+    task = require_task(session, args.id)
+    title_before = task.title
+
+    changes: list[tuple[str, object]] = []
+    if getattr(args, "title", None) is not None:
+        if not args.title.strip():
+            raise UserError("标题不能为空")
+        changes.append(("title", args.title))
+    if getattr(args, "ddl", None) is not None:
+        changes.append(("ddl", parse_time(args.ddl, now, "--ddl").moment.isoformat()))
+    if getattr(args, "imp", None) is not None:
+        changes.append(("imp", int(args.imp)))
+    if getattr(args, "est", None) is not None:
+        if args.est <= 0:
+            raise UserError("--est 必须是正数分钟")
+        changes.append(("est_min", int(args.est)))
+
+    if not changes:
+        raise UserError("没说要改什么，可以加 --title / --ddl / --imp / --est")
+
+    for field, value in changes:
+        session.emit(TASK_EDIT, task=task.task_id, field=field, value=value)
+
+    print(f"已修改 #{task.task_id}「{title_before}」：")
+    for field, value in changes:
+        if field == "ddl" and isinstance(value, str):
+            shown: object = fmt.fmt_dt(datetime.fromisoformat(value))
+        else:
+            shown = value
+        print(f"  {FIELD_LABEL.get(field, field)} → {shown}")
+    return 0
+
+
+def cmd_rm(session: Session, args: argparse.Namespace) -> int:
+    now = session.now()
+    task = require_task(session, args.id)
+    if task.deleted:
+        raise UserError(f"#{task.task_id} 已经删过了")
+
+    active = session.state.stars.active_for_task(task.task_id, now)
+    print(f"将删除 #{task.task_id}「{task.title}」")
+    if active:
+        print(f"  连带结算 {len(active)} 条仍然有效的星标：")
+        for star in active:
+            print(
+                f"    L{int(star.level)}「{star.level.label}」"
+                f"{fmt.fmt_dt(star.expires_at)} 到期 → 违约 +1"
+            )
+        print(f"  违约合计 +{len(active)}（删掉承诺过的任务是逃不掉的，DESIGN 5.3）")
+
+    if not args.yes:
+        # 非交互环境（管道、脚本、CI）没有 stdin 可问，直接拒绝，避免误删（A16）
+        if sys.stdin is None or not sys.stdin.isatty():
+            print("错误：非交互环境删除必须加 --yes", file=sys.stderr)
+            return 2
+        try:
+            answer = input("确认删除？[y/N] ")
+        except EOFError:
+            print("错误：没有读到输入，删除已取消", file=sys.stderr)
+            return 2
+        if answer.strip().lower() not in ("y", "yes", "是"):
+            print("已取消，什么都没删")
+            return 2
+
+    for star in active:
+        emit_settle(session, star, StarResult.ABANDONED, now, "task_removed")
+    session.emit(TASK_RM, task=task.task_id, confirmed=True)
+    print(f"已删除 #{task.task_id}")
+    return 0
+
+
 HANDLERS: dict[str, Callable[[Session, argparse.Namespace], int]] = {
     "add": cmd_add,
     "list": cmd_list,
@@ -312,6 +462,8 @@ HANDLERS: dict[str, Callable[[Session, argparse.Namespace], int]] = {
     "unstar": cmd_unstar,
     "done": cmd_done,
     "undone": cmd_undone,
+    "edit": cmd_edit,
+    "rm": cmd_rm,
 }
 
 
@@ -352,9 +504,22 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("done", help="打钩")
     p.add_argument("id")
+    p.add_argument("--at", help="补记完成时间，例如 今天上午 / 昨天下午 / 12-01 20:00")
+    p.add_argument("--spend", type=int, metavar="分钟", help="实际用时（第 4 步的估时偏差会用到）")
 
     p = sub.add_parser("undone", help="取消打钩")
     p.add_argument("id")
+
+    p = sub.add_parser("edit", help="改内容 / ddl / 重要程度 / 预估用时")
+    p.add_argument("id")
+    p.add_argument("--title", help="新的标题")
+    p.add_argument("--ddl", help="新的截止时间（写法同 add）")
+    p.add_argument("--imp", type=int, choices=range(1, 6), metavar="1-5", help="新的重要程度")
+    p.add_argument("--est", type=int, metavar="分钟", help="新的预估用时")
+
+    p = sub.add_parser("rm", help="删掉（默认会先问一次）")
+    p.add_argument("id")
+    p.add_argument("--yes", action="store_true", help="跳过确认，直接删")
 
     return parser
 

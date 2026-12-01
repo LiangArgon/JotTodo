@@ -16,6 +16,7 @@ import unittest
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
@@ -231,6 +232,140 @@ class JsonOutput(CliCase):
         self.ok("star", "1")
         payload = json.loads(self.ok("list", "--star", "--json"))
         self.assertEqual([row["title"] for row in payload], ["有星标的"])
+
+
+class FakeTty(io.StringIO):
+    """冒充一个交互终端，用来测 `rm` 的确认流程。"""
+
+    def isatty(self) -> bool:
+        return True
+
+
+class StepThreeCommands(CliCase):
+    """第 3 步：时段词、补记完成时间、edit、rm。"""
+
+    def jot_with_stdin(self, stdin, *argv: str) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(sys, "stdin", stdin), contextlib.redirect_stdout(
+            out
+        ), contextlib.redirect_stderr(err):
+            code = main(["--data-dir", str(self.home), *argv], clock=self.clock)
+        return code, out.getvalue(), err.getvalue()
+
+    # ---------- 时段词 ----------
+
+    def test_ddl_with_period_word(self) -> None:
+        self.ok("add", "a", "--ddl", "今天下午")
+        self.assertEqual(self.detail("1")["best_before"], t("2026-12-02 18:30").isoformat())
+
+    def test_window_with_period_word(self) -> None:
+        self.ok("add", "a")
+        self.ok("star", "1", "--level", "3", "--window", "今天中午")
+        self.assertEqual(self.detail("1")["stars"][0]["expires_at"],
+                         t("2026-12-02 12:00").isoformat())
+
+    # ---------- 补记完成时间 ----------
+
+    def test_done_at_rescues_expired_promise(self) -> None:
+        """A13：其实是窗口内完成的，只是忘了打钩 → 补记后改判为达成。"""
+        self.ok("add", "a")
+        self.ok("star", "1", "--level", "3", "--window", "4h")   # 13:00 到期
+        self.clock.set(t("2026-12-02 15:00"))
+
+        code, out, err = self.jot("done", "1", "--at", "今天中午")  # 12:00
+        self.assertEqual(code, 0, err)
+        self.assertIn("改判为达成", out)
+
+        detail = self.detail("1")
+        self.assertEqual(detail["stars"][0]["result"], "fulfilled")
+        self.assertEqual(detail["stars"][0]["settled_at"], t("2026-12-02 12:00").isoformat())
+        self.assertEqual(detail["done_at_source"], "manual")
+
+    def test_done_at_after_expiry_does_not_rescue(self) -> None:
+        """补记的时间也在窗口外 → 还是违约，补记救不回来。"""
+        self.ok("add", "a")
+        self.ok("star", "1", "--level", "3", "--window", "4h")   # 13:00 到期
+        self.clock.set(t("2026-12-02 15:00"))
+
+        code, _, err = self.jot("done", "1", "--at", "12-02 14:00")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.detail("1")["stars"][0]["result"], "missed")
+
+    def test_done_at_future_rejected(self) -> None:
+        self.ok("add", "a")
+        self.assertIn("不能是未来", self.fails("done", "1", "--at", "明天"))
+
+    def test_done_at_before_creation_rejected(self) -> None:
+        self.ok("add", "a")  # 创建于 12-02 09:00
+        self.assertIn("不能早于任务创建时刻", self.fails("done", "1", "--at", "12-01"))
+
+    def test_spend_is_recorded(self) -> None:
+        self.ok("add", "a")
+        self.ok("done", "1", "--spend", "45")
+        self.assertEqual(self.detail("1")["spend_min"], 45)
+
+    def test_spend_must_be_positive(self) -> None:
+        self.ok("add", "a")
+        self.assertIn("正数", self.fails("done", "1", "--spend", "0"))
+
+    # ---------- edit ----------
+
+    def test_edit_changes_fields(self) -> None:
+        self.ok("add", "a", "--imp", "2")
+        self.ok("edit", "1", "--title", "改过名的", "--imp", "5", "--est", "30",
+                "--ddl", "本周五")
+        detail = self.detail("1")
+        self.assertEqual(detail["title"], "改过名的")
+        self.assertEqual(detail["importance"], 5)
+        self.assertEqual(detail["estimate_minutes"], 30)
+        self.assertEqual(detail["best_before"], t("2026-12-04 23:59:59").isoformat())
+
+    def test_edit_without_fields_is_rejected(self) -> None:
+        self.ok("add", "a")
+        self.assertIn("没说要改什么", self.fails("edit", "1"))
+
+    # ---------- rm ----------
+
+    def test_rm_without_yes_in_non_tty_refuses(self) -> None:
+        """A16：非交互环境不带 --yes 直接拒绝，且什么都不写。"""
+        self.ok("add", "a")
+        self.ok("star", "1", "--level", "2")
+        code, _, err = self.jot_with_stdin(io.StringIO("y\n"), "rm", "1")
+        self.assertEqual(code, 2)
+        self.assertIn("--yes", err)
+        self.assertFalse(self.detail("1")["deleted"])
+        self.assertEqual(self.detail("1")["stars"][0]["result"], "active")
+
+    def test_rm_with_yes_abandons_promise(self) -> None:
+        """A8：确认删除后，有效星标结算为 abandoned 并计违约。"""
+        self.ok("add", "a")
+        self.ok("star", "1", "--level", "2")
+        out = self.ok("rm", "1", "--yes")
+        self.assertIn("违约合计 +1", out)
+
+        detail = self.detail("1")
+        self.assertTrue(detail["deleted"])
+        self.assertEqual(detail["stars"][0]["result"], "abandoned")
+
+    def test_rm_interactive_confirm(self) -> None:
+        self.ok("add", "a")
+        code, out, _ = self.jot_with_stdin(FakeTty("y\n"), "rm", "1")
+        self.assertEqual(code, 0, out)
+        self.assertIn("已删除", out)
+
+    def test_rm_interactive_cancel(self) -> None:
+        self.ok("add", "a")
+        code, out, _ = self.jot_with_stdin(FakeTty("n\n"), "rm", "1")
+        self.assertEqual(code, 2)
+        self.assertIn("已取消", out)
+        self.assertFalse(self.detail("1")["deleted"])
+
+    def test_deleted_task_disappears_from_list(self) -> None:
+        self.ok("add", "留下")
+        self.ok("add", "删掉")
+        self.ok("rm", "2", "--yes")
+        payload = json.loads(self.ok("list", "--json"))
+        self.assertEqual([row["title"] for row in payload], ["留下"])
 
 
 if __name__ == "__main__":

@@ -97,6 +97,8 @@ class Task:
     done_at: datetime | None = None
     deleted: bool = False
     tags: tuple[str, ...] = field(default_factory=tuple)
+    #: 实际用时（分钟），只在 `done --spend` 给出时才有值（DESIGN 5.4）
+    spend_min: int | None = None
     #: `auto`（当场打钩）或 `manual`（事后补记），不参与构造与相等比较
     done_at_source: str | None = field(default=None, init=False, repr=False, compare=False)
 

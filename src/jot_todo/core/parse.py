@@ -1,35 +1,91 @@
-"""时间词条解析。
+"""时间词条解析（DESIGN 4.6）。
 
-第 2 步只实现最小子集（够把命令行跑起来）：
+`--ddl`、`--window`、`--at` 共用这一个解析器。支持的写法：
 
-    Nh / Nm / Nd        相对时长，例如 4h、90m、3d
-    今天 / 明天 / 后天   当日 23:59:59
-    YYYY-MM-DD          当日 23:59:59
-    YYYY-MM-DD HH:MM    精确时刻
+**日期词**
 
-第 3 步会在这里补齐完整词条表（本周X / 下周X / 时段词 上午·中午·下午·晚上 /
-N 天后 等），并给出歧义处理规则（DESIGN 4.6）。所有函数都接受 `now` 注入，
-禁止内部调用 `datetime.now()`。
+    今天 / 今晚 / 明天 / 明早 / 后天
+    本周X / 这周X / 周X         X = 一二三四五六日天
+    下周X
+    周末
+    N天后 / N小时后
+    4h / 90m / 3d / 3天
+    12-25 / 2026-12-25
+    12-25 18:00 / 2026-12-25 18:00
+
+**时段词**（可以挂在任意日期词后面）
+
+    上午 = 13:30      中午 = 12:00
+    下午 = 18:30      晚上 / 晚 = 23:59:59
+
+单独写日期词时，时刻默认取当天 23:59:59。
+
+**歧义处理**（每条都有测试）
+
+1. `本周X` / `周X` 如果这一天本周已经过去 → 顺延到下周一那一天，并返回提示；
+2. `周末` 同理；
+3. `12-25` 不写年份时，如果今年这个日子已经过去 → 用明年，并返回提示；
+4. `今天上午` 这种指明确日的写法**不顺延**：过去就是过去，由调用方决定是警告还是报错。
+
+所有函数都要求 `now` 由调用方注入，禁止内部调用 `datetime.now()`。
 """
 
 from __future__ import annotations
 
 import re
-from datetime import datetime, time, timedelta
+from dataclasses import dataclass
+from datetime import date, datetime, time, timedelta
 
 from .model import StarLevel, require_aware
 
-_DURATION = re.compile(r"^(\d+)\s*(m|min|h|d)$", re.IGNORECASE)
-_DATE_ONLY = re.compile(r"^(\d{4})-(\d{1,2})-(\d{1,2})$")
-_DATETIME = re.compile(r"^(\d{4})-(\d{1,2})-(\d{1,2})[ T](\d{1,2}):(\d{2})$")
-
-_RELATIVE = {"今天": 0, "明天": 1, "后天": 2}
-
+#: 只写日期词时默认的时刻
 END_OF_DAY = time(23, 59, 59)
+
+#: 时段词 → 时刻。上午 13:30、下午 18:30 是本项目使用者的自定义习惯（DESIGN 4.6）
+PERIODS: dict[str, time] = {
+    "上午": time(13, 30),
+    "中午": time(12, 0),
+    "下午": time(18, 30),
+    "晚上": time(23, 59, 59),
+    "晚": time(23, 59, 59),
+}
+
+_DAY_OFFSETS = {"今天": 0, "明天": 1, "后天": 2}
+
+#: 有固定时刻的日期词：词 → (天数偏移, 时刻)
+_FIXED_MOMENTS = {
+    "今晚": (0, time(23, 59, 59)),
+    "明早": (1, time(9, 0)),
+}
+
+_WEEKDAY_CHARS = {"一": 0, "二": 1, "三": 2, "四": 3, "五": 4, "六": 5, "日": 6, "天": 6}
+
+_DURATION = re.compile(r"^(\d+)\s*(分钟|min|m|小时|h|天|d)$")
+_FULL_DATE = re.compile(r"^(\d{4})-(\d{1,2})-(\d{1,2})$")
+_MONTH_DAY = re.compile(r"^(\d{1,2})-(\d{1,2})$")
+_FULL_DATETIME = re.compile(r"^(\d{4})-(\d{1,2})-(\d{1,2})[ T](\d{1,2}):(\d{2})$")
+_MONTH_DAY_TIME = re.compile(r"^(\d{1,2})-(\d{1,2})[ T](\d{1,2}):(\d{2})$")
+_REL_DAYS = re.compile(r"^(\d+)\s*天后$")
+_REL_HOURS = re.compile(r"^(\d+)\s*小时后$")
+_REL_MINUTES = re.compile(r"^(\d+)\s*分钟后$")
+_THIS_WEEK = re.compile(r"^(?:本|这)?周([一二三四五六日天])$")
+_NEXT_WEEK = re.compile(r"^下周([一二三四五六日天])$")
+
+
+@dataclass(frozen=True)
+class Resolved:
+    """解析结果：时刻 + 一句可能需要告诉用户的提示。"""
+
+    moment: datetime
+    note: str = ""
+
+    @property
+    def has_note(self) -> bool:
+        return bool(self.note)
 
 
 def end_of_day(moment: datetime) -> datetime:
-    """当天的 23:59:59（本地时区）。"""
+    """当天 23:59:59，保持同一时区。"""
     return moment.replace(hour=23, minute=59, second=59, microsecond=0)
 
 
@@ -39,67 +95,194 @@ def end_of_week(moment: datetime) -> datetime:
     return end_of_day(monday + timedelta(days=6))
 
 
-def resolve(spec: str, now: datetime) -> datetime:
-    """把一个时间词条解析成具体时刻。"""
+def _at(day: date, clock: time, tz) -> datetime:
+    return datetime(day.year, day.month, day.day, tzinfo=tz).replace(
+        hour=clock.hour, minute=clock.minute, second=clock.second, microsecond=0
+    )
+
+
+def _shift_years(day: date, years: int) -> date:
+    """跨年时处理 2 月 29 日这类情况。"""
+    try:
+        return day.replace(year=day.year + years)
+    except ValueError:  # 2 月 29 日 + 1 年
+        return day.replace(year=day.year + years, day=28)
+
+
+def _parse_pure_time(raw: str) -> datetime | None:
+    """只处理纯时刻，返回 None 表示没听出来。"""
+    m = _FULL_DATETIME.match(raw)
+    if m:
+        y, mo, d, h, mi = (int(x) for x in m.groups())
+        return datetime(y, mo, d, h, mi)
+    m = _MONTH_DAY_TIME.match(raw)
+    if m:
+        mo, d, h, mi = (int(x) for x in m.groups())
+        return datetime(2000, mo, d, h, mi)  # 年份待补
+    return None
+
+
+def _parse_body(body: str, now: datetime, forward: bool = True) -> Resolved:
+    """解析「日期部分」（不含时段词）。
+
+    `forward=True` 面向未来（ddl / window）：本周X 已过就顺延，12-25 已过就按明年。
+    `forward=False` 面向过去（`done --at` 补记）：不推，过去就是过去——
+    否则「补记昨晚做完」会被算成明年。
+    """
+    tz = now.tzinfo
+    today = now.date()
+
+    # 今天 / 明天 / 后天
+    if body in _DAY_OFFSETS:
+        day = today + timedelta(days=_DAY_OFFSETS[body])
+        return Resolved(_at(day, END_OF_DAY, tz))
+
+    # 今晚 / 明早
+    if body in _FIXED_MOMENTS:
+        offset, clock = _FIXED_MOMENTS[body]
+        day = today + timedelta(days=offset)
+        return Resolved(_at(day, clock, tz))
+
+    # 周末
+    if body == "周末":
+        sunday = today + timedelta(days=6 - now.weekday())
+        moment = _at(sunday, END_OF_DAY, tz)
+        if forward and moment < now:
+            moment += timedelta(days=7)
+            return Resolved(moment, "本周末已过，已顺延到下周末")
+        return Resolved(moment)
+
+    # 本周X / 这周X / 周X
+    m = _THIS_WEEK.match(body)
+    if m:
+        weekday = _WEEKDAY_CHARS[m.group(1)]
+        day = today + timedelta(days=weekday - now.weekday())
+        moment = _at(day, END_OF_DAY, tz)
+        if forward and moment < now:
+            moment += timedelta(days=7)
+            return Resolved(moment, f"本周{m.group(1)}已过，已顺延到下{m.group(1)}")
+        return Resolved(moment)
+
+    # 下周X
+    m = _NEXT_WEEK.match(body)
+    if m:
+        weekday = _WEEKDAY_CHARS[m.group(1)]
+        day = today + timedelta(days=7 - now.weekday() + weekday)
+        return Resolved(_at(day, END_OF_DAY, tz))
+
+    # N 天后 / 小时后 / 分钟后
+    m = _REL_DAYS.match(body)
+    if m:
+        return Resolved(end_of_day(now + timedelta(days=int(m.group(1)))))
+    m = _REL_HOURS.match(body)
+    if m:
+        return Resolved(now + timedelta(hours=int(m.group(1))))
+    m = _REL_MINUTES.match(body)
+    if m:
+        return Resolved(now + timedelta(minutes=int(m.group(1))))
+
+    # 时长写法：4h / 90m / 3d / 3天
+    m = _DURATION.match(body)
+    if m:
+        amount = int(m.group(1))
+        unit = m.group(2)
+        if unit in ("分钟", "min", "m"):
+            return Resolved(now + timedelta(minutes=amount))
+        if unit in ("小时", "h"):
+            return Resolved(now + timedelta(hours=amount))
+        return Resolved(now + timedelta(days=amount))
+
+    # 完整日期 2026-12-25
+    m = _FULL_DATE.match(body)
+    if m:
+        y, mo, d = (int(x) for x in m.groups())
+        return Resolved(_at(date(y, mo, d), END_OF_DAY, tz))
+
+    # 12-25（年份要推断）
+    m = _MONTH_DAY.match(body)
+    if m:
+        mo, d = (int(x) for x in m.groups())
+        moment = _at(date(now.year, mo, d), END_OF_DAY, tz)
+        if forward and moment < now:
+            return Resolved(
+                _at(_shift_years(date(now.year, mo, d), 1), END_OF_DAY, tz),
+                f"{mo}-{d} 今年已经过去，已按明年算",
+            )
+        return Resolved(moment)
+
+    raise ValueError(f"看不懂这个时间：{body!r}")
+
+
+def resolve(spec: str, now: datetime, forward: bool = True) -> Resolved:
+    """把词条解析成具体时刻。看不懂就抛 ValueError。
+
+    `forward=False` 用于补记类场景（`done --at`）：过去的时间就按过去算，
+    不会因为「今年已经过去」被推到明年。
+    """
     require_aware(now, "当前时刻")
     raw = spec.strip()
     if not raw:
         raise ValueError("时间词条不能为空")
 
-    # 相对时长
-    m = _DURATION.match(raw)
-    if m:
-        amount, unit = int(m.group(1)), m.group(2).lower()
-        delta = {
-            "m": timedelta(minutes=amount),
-            "min": timedelta(minutes=amount),
-            "h": timedelta(hours=amount),
-            "d": timedelta(days=amount),
-        }[unit]
-        return now + delta
+    # 1) 纯时刻写法（带冒号的），先试，避免被时段词误伤
+    pure = _parse_pure_time(raw)
+    if pure is not None:
+        if pure.year == 2000:  # 来自 12-25 18:00 这种，补年份
+            candidate = pure.replace(year=now.year, tzinfo=now.tzinfo)
+            if forward and candidate < now:
+                year = now.year + 1
+                try:
+                    candidate = pure.replace(year=year, tzinfo=now.tzinfo)
+                except ValueError:  # 2 月 29 日
+                    candidate = pure.replace(year=year, day=28, tzinfo=now.tzinfo)
+                return Resolved(candidate, f"{raw} 今年已经过去，已按明年算")
+            return Resolved(candidate)
+        return Resolved(pure.replace(tzinfo=now.tzinfo))
 
-    # 今天 / 明天 / 后天
-    if raw in _RELATIVE:
-        return end_of_day(now + timedelta(days=_RELATIVE[raw]))
+    # 2) 只写时段词，意为「今天 + 这个时段」
+    if raw in PERIODS:
+        return Resolved(_at(now.date(), PERIODS[raw], now.tzinfo))
 
-    # YYYY-MM-DD HH:MM
-    m = _DATETIME.match(raw)
-    if m:
-        year, month, day, hour, minute = (int(x) for x in m.groups())
-        return datetime(year, month, day, hour, minute, tzinfo=now.tzinfo)
+    # 3) 拆出末尾的时段词，例如「今天下午」「本周五上午」
+    for word in sorted(PERIODS, key=len, reverse=True):
+        if raw.endswith(word) and len(raw) > len(word):
+            candidate_body = raw[: -len(word)].strip()
+            try:
+                parsed_body = _parse_body(candidate_body, now, forward)
+            except ValueError:
+                continue
+            period = PERIODS[word]
+            # 时段词覆盖时刻，日期沿用 body 的结果
+            return Resolved(
+                parsed_body.moment.replace(
+                    hour=period.hour, minute=period.minute, second=period.second
+                ),
+                parsed_body.note,
+            )
 
-    # YYYY-MM-DD
-    m = _DATE_ONLY.match(raw)
-    if m:
-        year, month, day = (int(x) for x in m.groups())
-        return datetime.combine(
-            datetime(year, month, day).date(), END_OF_DAY, tzinfo=now.tzinfo
-        )
-
-    raise ValueError(
-        f"看不懂这个时间：{spec!r}；"
-        "目前支持 4h / 90m / 3d、今天 / 明天 / 后天、YYYY-MM-DD[ HH:MM]"
-    )
+    # 4) 没有时段词，按日期部分解析
+    return _parse_body(raw, now, forward)
 
 
-def resolve_window(spec: str | None, level: StarLevel, now: datetime) -> datetime:
+def resolve_window(spec: str | None, level: StarLevel, now: datetime) -> Resolved:
     """星标窗口的到期时刻。
 
     等级决定默认窗口，`--window` 可覆盖（DESIGN 2.3）：
     L1 = 今天 23:59:59，L2 = 本周日 23:59:59，L3 必须显式给出。
     """
     if spec:
-        expires = resolve(spec, now)
+        resolved = resolve(spec, now)
     elif level is StarLevel.L1:
-        expires = end_of_day(now)
+        resolved = Resolved(end_of_day(now))
     elif level is StarLevel.L2:
-        expires = end_of_week(now)
+        resolved = Resolved(end_of_week(now))
     else:
         raise ValueError("L3（自定义）必须用 --window 给出到期时间")
 
-    if expires <= now:
+    if resolved.moment <= now:
         raise ValueError(
-            f"星标的到期时刻必须晚于现在（现在 {now:%H:%M}，解析得到 {expires:%m-%d %H:%M}）"
-            "；窗口已经关闭的承诺没有意义"
+            f"星标的到期时刻必须晚于现在（现在 {now:%H:%M}，"
+            f"「{spec or level.label}」解析得到 {resolved.moment:%m-%d %H:%M}）；"
+            "窗口已经关闭的承诺没有意义"
         )
-    return expires
+    return resolved
