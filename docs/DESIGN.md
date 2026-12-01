@@ -1,4 +1,4 @@
-# TallyTodo 设计文档
+# Jotter 设计文档
 
 > 版本：v0.2（第 0 步：口径冻结 · 修订一）
 > 本文件是**开发与阅卷的唯一依据**。代码以本文档为准；文档与代码冲突时，先改文档再改代码。
@@ -24,10 +24,24 @@
 | v0.2 | 新增**完成时间补记** `done --at`；由此结算结果改由 `done_at` 判定 | 用户要求 |
 | v0.2 | 新增**统计开关** `config --stats on/off`，只关展示不关记账 | 用户要求 |
 | v0.2 | 砍掉**重复任务**功能 | 用户要求 |
+| v0.3 | 项目更名 `TallyTodo` → `Jotter`，命令名 `todo` → `jot`：强调「随手记、方便」，类比中学生课桌上的记作业本 | 用户要求 |
 
 ---
 
 ## 1. 项目定位（三问）
+
+### 1.0 名字的由来
+
+参照物不是「生产力工具」，而是**中学生课桌里的那本记作业本**：
+
+抓起来就写，写完在后面打个钩，一页一页翻着看今天还剩什么。它的好不在于功能多，而在于**零门槛**——不用打开电脑、不用选项目、不用填表。
+
+Jotter 想做的是这本本子的电子版：把「随手抓起就记」这件事搬到终端（`jot "写计概报告" --ddl 今天下午`，一行就能写完），并补上纸质本做不到的两件事：
+
+1. **承诺会到期**：星标不是永久标签，写「今天要做完」而没做完，会留下记录；
+2. **账本会自动算**：不必自己回忆「这周我骗了自己几次」，周报直接告诉你。
+
+所以名字取 `Jotter`（英文里就是「随手记的小本子」），命令取 `jot`（四个字母，随手敲），而不是一个听起来像财务系统的名字。
 
 ### 1.1 为谁解决什么问题
 
@@ -146,7 +160,7 @@ active(star, now)  ⟺  star.set_at <= now < star.expires_at
 
 ### 3.4 存储位置
 
-默认 `~/.tally/`，可用环境变量 `TALLY_HOME` 或 `--data-dir` 覆盖。测试一律用临时目录。
+默认 `~/.jotter/`，可用环境变量 `JOTTER_HOME` 或 `--data-dir` 覆盖。测试一律用临时目录。
 
 ### 3.5 时间与时区
 
@@ -184,9 +198,9 @@ active(star, now)  ⟺  star.set_at <= now < star.expires_at
 ### 4.3 打钩：由 `done_at` 决定结算结果（支持补记）
 
 ```
-todo done <id>                 # done_at = 现在
-todo done <id> --at 今天上午    # 补记：其实上午就做完了
-todo done <id> --at 昨天下午 --spend 45
+jot done <id>                 # done_at = 现在
+jot done <id> --at 今天上午    # 补记：其实上午就做完了
+jot done <id> --at 昨天下午 --spend 45
 ```
 
 规则：
@@ -215,8 +229,8 @@ todo done <id> --at 昨天下午 --spend 45
 ### 4.5 删除任务前的确认
 
 ```
-todo rm <id>          # 先列出会被结算的星标与违约次数，要求确认
-todo rm <id> --yes    # 跳过确认（脚本与测试用）
+jot rm <id>          # 先列出会被结算的星标与违约次数，要求确认
+jot rm <id> --yes    # 跳过确认（脚本与测试用）
 ```
 
 - 不带 `--yes` 且处于交互终端时，打印类似：
@@ -324,16 +338,16 @@ ddl 违约 = (done_at > ddl) 或 (now > ddl 且该任务仍未完成)
 ### 5.5 统计开关
 
 ```
-todo config --stats off     # 关闭统计展示
-todo config --stats on      # 打开（默认）
-todo config                 # 查看当前配置
+jot config --stats off     # 关闭统计展示
+jot config --stats on      # 打开（默认）
+jot config                 # 查看当前配置
 ```
 
 关闭后：
 
-- `todo report` / `todo stats` 拒绝执行，退出码 2，提示如何重新打开；
-- `todo list` 不显示违约徽标，改显示中性的「已到期」；
-- `todo done` 之后不打印结算摘要。
+- `jot report` / `jot stats` 拒绝执行，退出码 2，提示如何重新打开；
+- `jot list` 不显示违约徽标，改显示中性的「已到期」；
+- `jot done` 之后不打印结算摘要。
 
 **但结算事件照常写入日志。** 关掉的是「展示」，不是「记账」。理由：结算事件是状态机的组成部分，不写会导致星标永远停留在 `active`、状态重放错误，而且重新打开统计时历史数据会永久丢失。这个区分写进 README，避免用户误解。
 
@@ -341,22 +355,22 @@ todo config                 # 查看当前配置
 
 ## 6. 命令行接口
 
-统一入口：`todo`（或 `python -m tally_todo`）。
+统一入口：`jot`（或 `python -m jotter`）。
 
 ```
-todo add "写计概报告" --ddl 周五 --imp 4 --est 90
-todo add "交作业" --ddl 今天下午
-todo list [--star] [--today] [--overdue] [--all]
-todo show <id>
-todo star <id> [--level 1|2|3] [--window 今天上午|这周|4h|12-25 18:00]
-todo unstar <id> [--level N]
-todo done <id> [--at 今天上午] [--spend 45]
-todo undone <id>
-todo edit <id> [--ddl ...] [--imp ...] [--est ...]
-todo rm <id> [--yes]
-todo report [--week | --month 2026-12]
-todo report --week --out report.md
-todo config [--stats on|off]
+jot add "写计概报告" --ddl 周五 --imp 4 --est 90
+jot add "交作业" --ddl 今天下午
+jot list [--star] [--today] [--overdue] [--all]
+jot show <id>
+jot star <id> [--level 1|2|3] [--window 今天上午|这周|4h|12-25 18:00]
+jot unstar <id> [--level N]
+jot done <id> [--at 今天上午] [--spend 45]
+jot undone <id>
+jot edit <id> [--ddl ...] [--imp ...] [--est ...]
+jot rm <id> [--yes]
+jot report [--week | --month 2026-12]
+jot report --week --out report.md
+jot config [--stats on|off]
 ```
 
 ### 6.1 输出与退出码约定
@@ -370,8 +384,8 @@ todo config [--stats on|off]
 ## 7. 分层与目录
 
 ```
-TallyTodo/
-├── src/tally_todo/
+Jotter/
+├── src/jotter/
 │   ├── core/        # 纯逻辑，零 I/O、零 datetime.now()（时钟注入）
 │   │   ├── model.py       Task / Star 与状态常量
 │   │   ├── clock.py       时间源
