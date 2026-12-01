@@ -24,9 +24,26 @@
 cd "D:\User\Desktop\学习资料\计概\计概大作业\JotTodo"
 ```
 
-### 怎么确认自己在对的地方
+### 怎么确认自己在对的地方（**这一步最容易错，务必看**）
 
-敲 `dir` 回车。如果能看到 `jot.cmd`、`src`、`docs`、`README.md` 这些，就对了。
+看提示符**最后一段**是不是 `JotTodo`：
+
+```
+PS D:\User\Desktop\学习资料\计概\计概大作业\JotTodo>     ✅ 对了，可以开始
+PS D:\User\Desktop\学习资料\计概\计概大作业>             ❌ 差一层，敲 cd JotTodo
+PS C:\Users\你的用户名>                                  ❌ 差很远，见方法 B
+```
+
+差一层的时候，敲这一条就进去了（不用打中文路径）：
+
+```powershell
+cd JotTodo
+```
+
+另一种确认方式：敲 `dir` 回车，能看到 `jot.cmd`、`src`、`docs`、`README.md` 这些就对了。
+
+> 为什么会踩这个坑：`.\jot.cmd` 里的 `.\` 意思是「当前目录」。站错目录时，PowerShell 会说
+> 「无法将“.\jot.cmd”项识别为 cmdlet、函数、脚本文件或可运行程序的名称」——**它不是在说程序坏了，只是在说这个文件夹里没有它**。
 
 ---
 
@@ -174,7 +191,7 @@ ID  标题          ddl          重要   预估  状态    星标
 
 | 你看到 | 原因 | 怎么办 |
 |---|---|---|
-| `jot.cmd : 无法将"jot.cmd"项识别为...` | 忘了 `.\` | 敲 `.\jot.cmd ...` |
+| `无法将".\jot.cmd"项识别为 cmdlet、函数、脚本文件或可运行程序的名称` | **站错目录**（最常见），或忘了 `.\` | 看提示符最后一段是不是 `JotTodo`；不是就 `cd JotTodo` |
 | `错误：找不到任务 #5` | 编号写错了 | 先 `.\jot.cmd list` 看最左列的编号 |
 | `错误：L3（自定义）必须用 --window` | 3 档没给到期时间 | 加 `--window 4h` 之类 |
 | `python : 无法将"python"项识别为...` | Python 没装或没加进 PATH | 重装 Python 时勾选 "Add python.exe to PATH" |
