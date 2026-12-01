@@ -13,7 +13,7 @@ venv/
 htmlcov/
 
 # 运行时数据（本地事件日志与快照，不进仓库）
-.jotter/
+.jottodo/
 *.jsonl
 !examples/*.jsonl
 
