@@ -59,7 +59,9 @@ class GuiSmoke(unittest.TestCase):
 
         self.home = workdir()
         self.root = tk.Tk()
-        self.root.withdraw()  # 测试时不真的把窗口弹到用户脸上
+        # 放到屏幕外而不是 withdraw：withdraw 之后控件拿不到真实宽度，
+        # 命中测试之类的用例就没法验证了。
+        self.root.geometry("1000x700+4000+4000")
         self.clock = FixedClock(t("2026-12-02 09:00"))
         self.app = JotApp(self.root, home=self.home, clock=self.clock)
         self.root.update()
@@ -146,6 +148,35 @@ class GuiSmoke(unittest.TestCase):
         task_id, part = self.app.list._hit(int(60 * self.app.scale), header + row_h // 2)
         self.assertEqual(task_id, "1")
         self.assertIn(part, ("row", "chip"))
+
+    def test_chip_area_reports_chip_not_row(self) -> None:
+        """回归：行底色覆盖整行，点「⋯」时必须先认出 chip，否则只会选中行。"""
+        self.add("a")
+        self.root.update()
+        lst = self.app.list
+        if lst.winfo_width() < 200:  # 窗口还没排版好（隐藏窗口时可能如此）
+            self.skipTest("列表宽度尚未确定")
+        y = lst._header_h() + lst._row_h() // 2
+        x = lst.winfo_width() - int(23 * lst.scale)
+        task_id, part = lst._hit(x, y)
+        self.assertEqual(task_id, "1")
+        self.assertEqual(part, "chip")
+
+    def test_level_filter_by_promise_count(self) -> None:
+        """「当前待办」默认 1 级；选 2 级只留下有两条承诺的条目。"""
+        self.add("a")
+        self.app.on_star(1, "1")
+        self.app.on_star(2, "1")       # 两条承诺
+        self.app.on_filter("当前待办")
+        self.app.level_var.set("1级")
+        self.app.refresh()
+        self.assertEqual(len(self.app.rows), 1)
+
+        self.add("b")
+        self.app.on_star(1, "2")       # b 只有一条
+        self.app.level_var.set("2级")
+        self.app.refresh()
+        self.assertEqual([r.title for r in self.app.rows], ["a"])
 
     def test_clicking_a_row_selects_it_and_enables_buttons(self) -> None:
         self.add("a")

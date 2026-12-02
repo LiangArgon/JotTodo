@@ -10,6 +10,7 @@ Toplevel + Canvas 圆角底 自己画一个，风格与主窗口一致。
 
 from __future__ import annotations
 
+import time
 import tkinter as tk
 import tkinter.font as tkfont
 from datetime import datetime
@@ -44,7 +45,9 @@ class RoundedPopup(tk.Toplevel):
         )
 
         self.bind("<Escape>", lambda _e: self.close())
-        self.bind("<FocusOut>", lambda _e: self.close())
+        # 刚弹出时的瞬时失焦不算「点外面」——否则面板会一闪就没
+        self._opened_at = 0.0
+        self.bind("<FocusOut>", self._maybe_close)
 
     # -- 显示 --
     def popup(self, x_root: int, y_root: int) -> None:
@@ -69,6 +72,12 @@ class RoundedPopup(tk.Toplevel):
         self.deiconify()
         self.lift()
         self.focus_force()
+        self._opened_at = time.monotonic()
+
+    def _maybe_close(self, _event=None) -> None:
+        if time.monotonic() - self._opened_at < 0.25:
+            return
+        self.close()
 
     def close(self) -> None:
         try:
@@ -200,9 +209,10 @@ class DetailPopup(RoundedPopup):
                 body, text="（还没有许过承诺）", bg=theme.CARD_BG, fg=theme.FAINT,
                 font=theme.font(9), anchor="w",
             ).pack(fill="x", pady=(int(2 * s), 0))
-        for star in stars:
+        # 按到期时间排名：最快到期的叫 1 级
+        for rank, star in enumerate(sorted(stars, key=lambda st: st.expires_at), start=1):
             line = (
-                f"L{int(star.level)}「{star.level.label}」"
+                f"{rank}级  L{int(star.level)}「{star.level.label}」"
                 f"  {fmt.fmt_dt(star.set_at)} → {fmt.fmt_dt(star.expires_at)}"
                 f"  {fmt.fmt_result(star.result)}"
             )

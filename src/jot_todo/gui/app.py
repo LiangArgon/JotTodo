@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import tkinter as tk
+from datetime import datetime, timedelta
 from tkinter import messagebox, simpledialog, ttk
 from typing import Callable
 
@@ -20,6 +21,7 @@ from ..store.session import Session
 from ..text import fmt
 from ..text.report import render as render_report
 from . import theme
+from .picker import TimePicker, iso_minute
 from .popup import DetailPopup, RoundedMenu
 from .theme import Chip, Card, RoundButton
 from .widgets import TaskList
@@ -30,26 +32,29 @@ IMPORTANCE = [1, 2, 3, 4, 5]
 
 COMMON_DEADLINES = [
     "",
-    "今天",
+    "今天上午",
     "今天下午",
     "今天晚上",
     "明天",
     "明天上午",
-    "后天",
     "本周五",
     "下周一",
     "3天后",
+    "自定义…",
 ]
+
+#: 顶部「当前待办」旁边可选的范围（按到期远近排的级别）
+LEVEL_CHOICES = ["1级", "2级", "3级", "全部级别"]
 
 COLUMNS: list[tuple[str, str, int, str]] = [
     ("id", "ID", 40, "center"),
-    ("title", "标题", 240, "w"),
+    ("title", "标题", 220, "w"),
     ("ddl", "ddl", 116, "center"),
     ("imp", "重要", 84, "center"),
     ("est", "预估", 56, "center"),
     ("status", "状态", 64, "center"),
     ("breach", "违约", 46, "center"),
-    ("stars", "承诺", 118, "w"),
+    ("stars", "承诺", 184, "w"),
 ]
 
 
@@ -145,6 +150,13 @@ class JotApp:
             chip.pack(side="left", padx=(0, int(4 * s)))
             self.filter_chips[name] = chip
 
+        # 「级别」下拉：只在「当前待办」模式下出现，避免顶部拥挤
+        self.level_var = tk.StringVar(value="1级")
+        self.level_box = ttk.Combobox(
+            filters, textvariable=self.level_var, values=LEVEL_CHOICES,
+            width=6, state="readonly", font=theme.font(9),
+        )
+
     def _build_add_card(self) -> None:
         s = self.scale
         self.add_card = Card(self.root, scale=s, pad=int(10 * s), radius=theme.RADIUS_MD)
@@ -184,6 +196,7 @@ class JotApp:
         label(inner, "ddl").grid(row=0, column=1, padx=(0, int(4 * s)))
         self.ddl_box = combo(inner, self.ddl_var, COMMON_DEADLINES, 10)
         self.ddl_box.grid(row=0, column=2, padx=(0, int(10 * s)))
+        self.ddl_box.bind("<<ComboboxSelected>>", self._on_ddl_picked)
 
         label(inner, "重要").grid(row=0, column=3, padx=(0, int(4 * s)))
         combo(inner, self.imp_var, IMPORTANCE, 3, readonly=True).grid(
@@ -304,6 +317,12 @@ class JotApp:
                     include_done=(mode == "全部"),
                     only_starred=(mode == "当前待办"),
                 )
+                if mode == "当前待办":
+                    picked = self.level_var.get()
+                    if picked != "全部级别":
+                        need = int(picked[0])
+                        # 承诺按到期远近编号，有 2 条才有「2 级」
+                        rows = [r for r in rows if len(r.stars) >= need]
                 stats_on = session.stats_enabled
                 now = session.now()
                 home = session.store.home
@@ -422,7 +441,62 @@ class JotApp:
         self.filter_var.set(name)
         for key, chip in self.filter_chips.items():
             chip.set_selected(key == name)
+        if name == "当前待办":
+            self.level_box.pack(side="left", padx=(int(6 * self.scale), 0))
+        else:
+            self.level_box.pack_forget()
         self.refresh()
+
+    # ------------------------------------------------------------ 时间选择
+
+    def _on_ddl_picked(self, _event=None) -> None:
+        """输入框的 ddl 下拉里选了「自定义…」→ 打开时间选择器。"""
+        if self.ddl_var.get() != "自定义…":
+            return
+        picked = TimePicker.ask(
+            self.root, scale=self.scale,
+            initial=datetime.now() + timedelta(days=1), title="截止时间",
+        )
+        self.ddl_var.set(iso_minute(picked) if picked else "")
+
+    def _ask_time(self, title: str, initial: datetime) -> str | None:
+        picked = TimePicker.ask(
+            self.root, scale=self.scale, initial=initial, title=title
+        )
+        return iso_minute(picked) if picked else None
+
+    def _ask_done_at(self) -> tuple[bool, str | None]:
+        """问「什么时候完成的」：现在，还是选一个过去的时刻（补记）。"""
+        choice: dict[str, object] = {"ok": False, "value": None}
+        menu_ref: dict[str, object] = {}
+
+        def now_choice() -> None:
+            choice["ok"] = True
+            choice["value"] = None
+
+        def pick_choice() -> None:
+            picked = TimePicker.ask(
+                self.root, scale=self.scale,
+                initial=datetime.now().replace(hour=12, minute=0, second=0, microsecond=0),
+                title="完成时间（补记）",
+            )
+            if picked is not None:
+                choice["ok"] = True
+                choice["value"] = iso_minute(picked)
+
+        menu = RoundedMenu(
+            self.root, scale=self.scale,
+            items=[
+                ("section", "完成时间"),
+                ("item", "现在", now_choice),
+                ("item", "选择时间…（补记）", pick_choice),
+            ],
+        )
+        menu_ref["m"] = menu
+        menu.popup(self.root.winfo_rootx() + int(240 * self.scale),
+                   self.root.winfo_rooty() + int(260 * self.scale))
+        self.root.wait_window(menu)
+        return bool(choice["ok"]), choice["value"]  # type: ignore[return-value]
 
     # ------------------------------------------------------------ 动作
 
@@ -455,12 +529,10 @@ class JotApp:
             return
         window = None
         if level == 3:
-            window = simpledialog.askstring(
-                APP_TITLE,
-                "什么时候之前做完？（例：4h / 明天下午 / 本周五上午）",
-                parent=self.root,
+            window = self._ask_time(
+                "什么时候之前做完？", datetime.now() + timedelta(hours=2)
             )
-            if not window:
+            if window is None:
                 return
 
         def action(session: Session) -> str:
@@ -489,12 +561,8 @@ class JotApp:
         task_id = task_id or self._need_selection()
         if task_id is None:
             return
-        at = simpledialog.askstring(
-            APP_TITLE,
-            "完成时间（留空 = 现在；忘了打钩可填「今天上午」）",
-            parent=self.root,
-        )
-        if at is None:
+        ok, at = self._ask_done_at()
+        if not ok:
             return
         spend = simpledialog.askstring(
             APP_TITLE, "实际用了多少分钟？（留空 = 不记）", parent=self.root
@@ -504,7 +572,7 @@ class JotApp:
 
         def action(session: Session) -> str:
             outcome = service.done(
-                session, task_id, at.strip() or None,
+                session, task_id, at,
                 int(spend) if spend.strip().isdigit() else None,
             )
             text = f"✓ 完成「{outcome.task.title}」"
@@ -621,6 +689,7 @@ class EditDialog:
                  scale: float = 1.0) -> None:
         self.result: tuple[str, str, int, int | None] | None = None
         s = scale
+        self._scale = scale
         self.window = tk.Toplevel(parent)
         self.window.title("编辑")
         self.window.configure(bg=theme.PAGE_BG)
@@ -638,11 +707,22 @@ class EditDialog:
         self.imp_var = tk.IntVar(value=imp)
         self.est_var = tk.StringVar(value=str(est) if est else "")
 
+        # ddl 不再手打，统一用时间选择器
+        ddl_row = tk.Frame(frame, bg=theme.CARD_BG)
+        tk.Entry(
+            ddl_row, textvariable=self.ddl_var, width=18, relief="flat",
+            bg="#F4F5F9", fg=theme.TEXT, font=theme.font(10),
+            state="readonly", readonlybackground="#F4F5F9",
+        ).pack(side="left", ipady=int(3 * s))
+        RoundButton(
+            ddl_row, "选择…", self._pick_ddl, kind="secondary",
+            scale=s, height=26, pad_x=10, bg=theme.CARD_BG,
+        ).pack(side="left", padx=(int(6 * s), 0))
+
         rows = [
             ("标题", tk.Entry(frame, textvariable=self.title_var, width=32, relief="flat",
                              bg="#F4F5F9", fg=theme.TEXT, font=theme.font(10))),
-            ("ddl", ttk.Combobox(frame, textvariable=self.ddl_var,
-                                 values=COMMON_DEADLINES, width=28)),
+            ("ddl", ddl_row),
             ("重要", ttk.Combobox(frame, textvariable=self.imp_var, values=IMPORTANCE,
                                  width=4, state="readonly")),
             ("预估分钟", tk.Entry(frame, textvariable=self.est_var, width=8, relief="flat",
@@ -665,6 +745,18 @@ class EditDialog:
 
         self.window.bind("<Return>", lambda _e: self._save())
         self.window.bind("<Escape>", lambda _e: self.window.destroy())
+
+    def _pick_ddl(self) -> None:
+        try:
+            initial = datetime.strptime(self.ddl_var.get().strip(), "%m-%d %H:%M")
+            initial = initial.replace(year=datetime.now().year)
+        except ValueError:
+            initial = datetime.now() + timedelta(days=1)
+        picked = TimePicker.ask(
+            self.window, scale=self._scale, initial=initial, title="截止时间"
+        )
+        if picked is not None:
+            self.ddl_var.set(picked.strftime("%m-%d %H:%M"))
 
     def _save(self) -> None:
         est_text = self.est_var.get().strip()

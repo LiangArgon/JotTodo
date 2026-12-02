@@ -253,23 +253,40 @@ class TaskList(tk.Canvas):
                     fill=theme.DANGER, font=self._f_bold, tags=(tag,),
                 )
         elif key == "stars":
+            # 按到期时间排序后编号：最快到期的叫「1 级」；最多显示两级，其余折成 +N
+            ranked = sorted(row.stars, key=lambda st: st.expires_at)
+            parts = [
+                f"{index}级 {fmt.fmt_remaining(st.expires_at, now)}"
+                for index, st in enumerate(ranked[:2], start=1)
+            ]
+            if len(ranked) > 2:
+                parts.append(f"+{len(ranked) - 2}")
+            text = self._fit(" · ".join(parts), w - int(48 * self.scale), self._f_small)
             self.create_text(
-                txt_x, cy, text=fmt.fmt_stars(row.stars, now), anchor=anchor_pos,
+                txt_x, cy, text=text, anchor=anchor_pos,
                 fill=theme.ACCENT, font=self._f_small, tags=(tag,),
             )
 
     # ------------------------------------------------------------ 交互
 
     def _hit(self, x: int, y: int) -> tuple[str | None, str | None]:
-        """返回 (任务 id, 命中部位)：部位是 'chip' 或 'row'。"""
+        """返回 (任务 id, 命中部位)：部位是 'chip' 或 'row'。
+
+        必须先看「⋯」再看行——因为行的底色圆角矩形覆盖整行（含「⋯」的位置），
+        如果按 z 序取第一个，永远命中行背景，「⋯」就点了没反应。
+        """
+        chips: list[str] = []
+        rows: list[str] = []
         for item in self.find_overlapping(x - 1, y - 1, x + 1, y + 1):
-            tags = self.gettags(item)
-            chip = next((t for t in tags if t.startswith("chip:")), None)
-            if chip:
-                return chip.split(":", 1)[1], "chip"
-            row = next((t for t in tags if t.startswith("row:")), None)
-            if row:
-                return row.split(":", 1)[1], "row"
+            for tag in self.gettags(item):
+                if tag.startswith("chip:"):
+                    chips.append(tag[5:])
+                elif tag.startswith("row:"):
+                    rows.append(tag[4:])
+        if chips:
+            return chips[0], "chip"
+        if rows:
+            return rows[0], "row"
         return None, None
 
     def _on_motion(self, event) -> None:
