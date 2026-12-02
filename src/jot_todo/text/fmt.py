@@ -91,3 +91,11 @@ def fmt_delta(delta: timedelta) -> str:
     sign = "-" if total < 0 else ""
     total = abs(total)
     return f"{sign}{total // 3600}h{total % 3600 // 60:02d}m"
+
+
+def fmt_hours(minutes: int | None) -> str:
+    """预估用时：内部存分钟，界面按小时显示（支持小数）。"""
+    if not minutes:
+        return "—"
+    hours = minutes / 60
+    return f"{hours:.2f}".rstrip("0").rstrip(".") + "h"

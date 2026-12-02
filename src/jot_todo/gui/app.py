@@ -22,7 +22,7 @@ from ..text import fmt
 from ..text.report import render as render_report
 from . import theme
 from .picker import TimePicker, iso_minute
-from .popup import DetailPopup, RoundedMenu
+from .popup import DetailPopup, RoundedMenu, RoundedPopup
 from .theme import Chip, Card, RoundButton, SplitChip
 from .widgets import TaskList
 
@@ -69,10 +69,13 @@ class JotApp:
         self.topmost_var = tk.BooleanVar(value=False)
 
         self.rows: list[service.Row] = []
+        self.sort_col: str | None = None
+        self.sort_desc = False
         self.stats_on = True
         self.search_var = tk.StringVar()
 
         self._build_ui()
+        self._load_phrases()
         self.refresh()
 
     # ------------------------------------------------------------ 界面搭建
@@ -111,10 +114,20 @@ class JotApp:
             left, text="JotTodo", bg=theme.PAGE_BG, fg=theme.TEXT,
             font=theme.font(17, "bold"),
         ).pack(side="left")
-        tk.Label(
-            left, text="  随手记一条",
-            bg=theme.PAGE_BG, fg=theme.MUTED, font=theme.font(9),
-        ).pack(side="left", pady=(int(4 * s), 0))
+        # 这句是轮换的「语录」，点一下换一条；内容来自数据目录里的 phrases.txt
+        self.phrase_var = tk.StringVar(value="随手记一条")
+        self.phrase_label = tk.Label(
+            left, textvariable=self.phrase_var, bg=theme.PAGE_BG,
+            fg=theme.MUTED, font=theme.font(9), cursor="hand2",
+        )
+        self.phrase_label.pack(side="left", padx=(int(8 * s), 0), pady=(int(4 * s), 0))
+        self.phrase_label.bind("<Button-1>", lambda _e: self._next_phrase())
+
+        self.guide_chip = Chip(
+            left, "📖 指南", self._show_guide, scale=s, height=24, pad_x=8,
+            bg=theme.PAGE_BG,
+        )
+        self.guide_chip.pack(side="left", padx=(int(10 * s), 0), pady=(int(2 * s), 0))
 
         right = tk.Frame(bar, bg=theme.PAGE_BG)
         right.pack(side="right")
@@ -212,7 +225,7 @@ class JotApp:
         )
         est.grid(row=0, column=6, ipady=int(5 * s))
         est.bind("<Return>", lambda _e: self.on_add())
-        label(inner, "分钟").grid(row=0, column=7, padx=(int(4 * s), int(10 * s)))
+        label(inner, "小时").grid(row=0, column=7, padx=(int(4 * s), int(10 * s)))
 
         self.add_btn = RoundButton(
             inner, "记下", self.on_add, kind="primary", scale=s,
@@ -239,6 +252,7 @@ class JotApp:
             on_menu=self._show_menu,
             on_detail=self._show_detail,
             on_activate=lambda task_id: self.on_edit(task_id),
+            on_sort=self._on_sort,
         )
         self.scroll = ttk.Scrollbar(holder, orient="vertical", command=self.list.yview)
         self.list.configure(yscrollcommand=self.scroll.set)
@@ -329,6 +343,7 @@ class JotApp:
             messagebox.showerror(APP_TITLE, f"读取数据失败：{exc}")
             return
 
+        rows = self._sort_rows(rows)
         self.rows = rows
         self.stats_on = stats_on
         # 内容装得下就把滚动条收起来，别让人以为还能滑
@@ -337,7 +352,11 @@ class JotApp:
         else:
             self.scroll.pack_forget()
         self.stats_chip.set_selected(stats_on)
-        self.list.set_rows(rows, now, show_breach=stats_on)
+        self._last_now = now
+        self.list.set_rows(
+            rows, now, show_breach=stats_on,
+            sort_col=self.sort_col, sort_desc=self.sort_desc,
+        )
         self.path_label.configure(text=f"数据目录 {home}")
 
         message = f"{len(rows)} 条"
@@ -345,6 +364,110 @@ class JotApp:
             message += f" · 刚结算了 {len(settled)} 条到期承诺"
         self.status_var.set(message)
         self._update_actions()
+
+    def _load_phrases(self) -> None:
+        try:
+            with self._open() as session:
+                self.phrases = service.phrases(session)
+        except Exception:  # noqa: BLE001 - 读不到就用默认
+            self.phrases = list(service.DEFAULT_PHRASES)
+        self._next_phrase()
+
+    def _next_phrase(self) -> None:
+        import random
+
+        pool = [p for p in getattr(self, "phrases", []) if p != self.phrase_var.get()]
+        if not pool:
+            pool = list(service.DEFAULT_PHRASES)
+        self.phrase_var.set(random.choice(pool))
+
+    def _show_guide(self) -> None:
+        pop = RoundedPopup(self.root, scale=self.scale, pad=int(16 * self.scale))
+        frame = pop.body
+        frame.configure(bg=theme.CARD_BG)
+
+        tk.Label(
+            frame, text="📖  使用指南", bg=theme.CARD_BG, fg=theme.TEXT,
+            font=theme.font(12, "bold"), anchor="w",
+        ).pack(fill="x", pady=(0, int(6 * self.scale)))
+
+        sections = [
+            ("记一条", [
+                "输入内容，可选 ddl、重要度、预估小时；回车即记下",
+                "ddl 可直接写：明天晚上8点 / 本周四6:40 / 12月25日 / 半小时后",
+            ]),
+            ("星标（承诺）", [
+                "选中一条 → 今天 / 这周 / 自定义；也可点行右侧 ⋯ 或右键",
+                "同档再星标 = 改期，不算违约；到期没做完 = 违约",
+            ]),
+            ("打钩 / 补记", [
+                "打钩时可填实际用时；忘了打钩选「选择时间…」挑过去的时刻",
+                "「取消打钩」若窗口已过，会改判为违约",
+            ]),
+            ("筛选与排序", [
+                "未完成 / 当前待办（点 ▾ 选档位）/ 全部",
+                "点表头按该列排序，再点一次反向；默认有承诺在前、到期近的在前",
+            ]),
+            ("周报", [
+                "顶部「周报」看本周；「统计」只关显示，不关记账",
+            ]),
+            ("小技巧", [
+                "双击行 = 编辑；选中按 Delete = 删除；「置顶」让窗口常在最前",
+                "这句语录可在数据目录的 phrases.txt 里自己加",
+            ]),
+        ]
+        for name, lines in sections:
+            tk.Label(
+                frame, text=name, bg=theme.CARD_BG, fg=theme.ACCENT,
+                font=theme.font(10, "bold"), anchor="w",
+            ).pack(fill="x", pady=(int(8 * self.scale), int(2 * self.scale)))
+            for line in lines:
+                tk.Label(
+                    frame, text=f"· {line}", bg=theme.CARD_BG, fg=theme.TEXT,
+                    font=theme.font(9), anchor="w", justify="left",
+                ).pack(fill="x")
+
+        chip = self.guide_chip
+        pop.popup(chip.winfo_rootx(), chip.winfo_rooty() + chip.winfo_height() + 4)
+
+    def _on_sort(self, column: str) -> None:
+        """点表头：第一次升序，再点同列翻转。"""
+        if self.sort_col == column:
+            self.sort_desc = not self.sort_desc
+        else:
+            self.sort_col = column
+            self.sort_desc = False
+        self.refresh()
+
+    def _sort_rows(self, rows: list[service.Row]) -> list[service.Row]:
+        if self.sort_col is None:
+            return rows  # 默认：有承诺的在前、到期近的在前（service.rows 已经排好）
+        column = self.sort_col
+
+        def key(row: service.Row):
+            task = row.task
+            if column == "id":
+                return int(task.task_id) if task.task_id.isdigit() else 0
+            if column == "title":
+                return task.title
+            if column == "ddl":
+                return task.ddl.timestamp() if task.ddl else float("inf")
+            if column == "imp":
+                return task.imp
+            if column == "est":
+                return task.est_min or 0
+            if column == "status":
+                return row.status
+            if column == "breach":
+                return row.breaches
+            if column == "stars":
+                return min(
+                    (star.expires_at.timestamp() for star in row.stars),
+                    default=float("inf"),
+                )
+            return 0
+
+        return sorted(rows, key=key, reverse=self.sort_desc)
 
     def _on_row_selected(self, task_id: str | None) -> None:
         self._update_actions()
@@ -533,12 +656,17 @@ class JotApp:
         if not title:
             self.title_entry.focus_set()
             return
-        est_text = self.est_var.get().strip()
-        est = int(est_text) if est_text.isdigit() else None
+        est_text = self.est_var.get().strip().replace("h", "").replace("小时", "")
+        est_min: int | None = None
+        if est_text:
+            try:
+                est_min = int(round(float(est_text) * 60))
+            except ValueError:
+                est_min = None
         ddl = self.ddl_var.get().strip() or None
 
         def action(session: Session) -> str:
-            outcome = service.add(session, title, ddl, self.imp_var.get(), est)
+            outcome = service.add(session, title, ddl, self.imp_var.get(), est_min)
             text = f"已记下 #{outcome.task.task_id}「{outcome.task.title}」"
             if outcome.note:
                 text += f"  ⚠ {outcome.note}"
@@ -733,7 +861,7 @@ class EditDialog:
         self.title_var = tk.StringVar(value=title)
         self.ddl_var = tk.StringVar(value=ddl)
         self.imp_var = tk.IntVar(value=imp)
-        self.est_var = tk.StringVar(value=str(est) if est else "")
+        self.est_var = tk.StringVar(value=f"{est / 60:.2f}".rstrip("0").rstrip(".") if est else "")
 
         # ddl 不再手打，统一用时间选择器
         ddl_row = tk.Frame(frame, bg=theme.CARD_BG)
@@ -753,7 +881,7 @@ class EditDialog:
             ("ddl", ddl_row),
             ("重要", ttk.Combobox(frame, textvariable=self.imp_var, values=IMPORTANCE,
                                  width=4, state="readonly")),
-            ("预估分钟", tk.Entry(frame, textvariable=self.est_var, width=8, relief="flat",
+            ("预估(小时)", tk.Entry(frame, textvariable=self.est_var, width=8, relief="flat",
                                 bg="#F4F5F9", fg=theme.TEXT, font=theme.font(10))),
         ]
         for index, (text, widget) in enumerate(rows):
@@ -787,12 +915,18 @@ class EditDialog:
             self.ddl_var.set(picked.strftime("%m-%d %H:%M"))
 
     def _save(self) -> None:
-        est_text = self.est_var.get().strip()
+        est_text = self.est_var.get().strip().replace("h", "").replace("小时", "")
+        est_min = None
+        if est_text:
+            try:
+                est_min = int(round(float(est_text) * 60))
+            except ValueError:
+                est_min = None
         self.result = (
             self.title_var.get().strip(),
             self.ddl_var.get().strip(),
             int(self.imp_var.get()),
-            int(est_text) if est_text.isdigit() else None,
+            est_min,
         )
         self.window.destroy()
 

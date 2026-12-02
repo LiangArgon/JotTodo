@@ -217,6 +217,22 @@ class GuiSmoke(unittest.TestCase):
         ]
         self.assertIn("#EDF3FE", colours)  # ACCENT_SOFT
 
+    def test_estimate_entered_in_hours(self) -> None:
+        """界面里填 1.5，存进去是 90 分钟。"""
+        self.app.est_var.set("1.5")
+        self.app.title_var.set("a")
+        self.app.on_add()
+        self.root.update()
+        self.assertEqual(self.app.rows[0].task.est_min, 90)
+
+    def test_header_click_sorts_and_toggles(self) -> None:
+        for name in ("a", "b", "c"):
+            self.add(name)
+        self.app._on_sort("id")
+        self.assertEqual([r.title for r in self.app.rows], ["a", "b", "c"])
+        self.app._on_sort("id")
+        self.assertEqual([r.title for r in self.app.rows], ["c", "b", "a"])
+
     def test_level_chip_text_shows_tier(self) -> None:
         """胶囊上写的是「当前待办 · 今天」，不是「1 级」。"""
         chip = self.app.filter_chips["当前待办"]

@@ -29,6 +29,7 @@ class TaskList(tk.Canvas):
         on_menu: Callable[[str, int, int], None],
         on_detail: Callable[[str, int, int], None],
         on_activate: Callable[[str], None],
+        on_sort: Callable[[str], None],
     ) -> None:
         super().__init__(master, bg=theme.CARD_BG, highlightthickness=0, bd=0)
         self.scale = scale
@@ -37,6 +38,9 @@ class TaskList(tk.Canvas):
         self.on_menu = on_menu
         self.on_detail = on_detail
         self.on_activate = on_activate
+        self.on_sort = on_sort
+        self.sort_col: str | None = None
+        self.sort_desc = False
 
         self.rows: list[service.Row] = []
         self.now: datetime | None = None
@@ -60,10 +64,13 @@ class TaskList(tk.Canvas):
 
     # ------------------------------------------------------------ 数据
 
-    def set_rows(self, rows: list[service.Row], now: datetime, show_breach: bool) -> None:
+    def set_rows(self, rows: list[service.Row], now: datetime, show_breach: bool,
+                 sort_col: str | None = None, sort_desc: bool = False) -> None:
         self.rows = rows
         self.now = now
         self.show_breach = show_breach
+        self.sort_col = sort_col
+        self.sort_desc = sort_desc
         if self.selected is not None and all(r.task_id != self.selected for r in rows):
             self.selected = None
         self.redraw()
@@ -116,18 +123,22 @@ class TaskList(tk.Canvas):
         pad = int(14 * self.scale)
         xs = self._x_positions()
 
-        # 表头
+        # 表头：点一下按这列排序，再点一下反过来
         for (key, title, _w, anchor), x, w in zip(self.columns, xs, self._widths()):
             if key == "breach" and not self.show_breach:
                 continue
+            active = key == self.sort_col
+            label = title
+            if active:
+                label = f"{title} {'↓' if self.sort_desc else '↑'}"
             self.create_text(
                 x + (6 * self.scale if anchor == "w" else w / 2),
                 header_h / 2,
-                text=title,
+                text=label,
                 anchor="w" if anchor == "w" else "center",
-                fill=theme.MUTED,
+                fill=theme.ACCENT if active else theme.MUTED,
                 font=self._f_small,
-                tags="header",
+                tags=("header", f"hcol:{key}"),
             )
         self.create_line(
             0, header_h, width, header_h, fill=theme.BORDER_SOFT, width=1, tags="header"
@@ -258,7 +269,7 @@ class TaskList(tk.Canvas):
             )
         elif key == "est":
             self.create_text(
-                txt_x, cy, text=f"{task.est_min}m" if task.est_min else "—",
+                txt_x, cy, text=fmt.fmt_hours(task.est_min),
                 anchor=anchor_pos, fill=theme.FAINT, font=self._f_small, tags=(tag,),
             )
         elif key == "status":
@@ -321,6 +332,13 @@ class TaskList(tk.Canvas):
             self.redraw()
 
     def _on_press(self, event) -> None:
+        if event.y < self._header_h():
+            for item in self.find_overlapping(event.x - 1, event.y - 1, event.x + 1, event.y + 1):
+                for tag in self.gettags(item):
+                    if tag.startswith("hcol:"):
+                        self.on_sort(tag[5:])
+                        return
+            return
         task_id, _part = self._hit(event.x, event.y)
         if task_id is None:
             self.select(None)

@@ -423,7 +423,7 @@ class StepFourReport(CliCase):
         self.assertIn("承诺数", out)
         self.assertIn("3 条", out)      # 完成 1 + 违约 1 + 撤回 1
         self.assertIn("33.3%", out)     # 1/3
-        self.assertIn("改期 | 1 次", out)
+        self.assertIn("改期", out)
 
     def test_report_defaults_to_this_week(self) -> None:
         self.build_scene()

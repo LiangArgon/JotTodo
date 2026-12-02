@@ -15,11 +15,18 @@ def _rate(report: Report) -> str:
 
 
 def _delta(value: float | None) -> str:
+    """估时偏差按小时显示（内部存的是分钟）。"""
     if value is None:
         return "—"
-    sign = "+" if value >= 0 else "−"
-    return f"{sign}{abs(value):.0f} 分钟"
+    hours = value / 60
+    sign = "+" if hours >= 0 else "−"
+    return f"{sign}{abs(hours):.1f} 小时"
 
+
+def _pad(text: str, width: int = 10) -> str:
+    """按「显示宽度」补空格：中文算 2，让各行的数值对齐。"""
+    used = sum(2 if ord(ch) > 127 else 1 for ch in text)
+    return text + " " * max(1, width - used)
 
 def render(report: Report, kind: str = "week") -> str:
     """渲染成 Markdown（终端里看也很整齐，贴进文档直接能用）。"""
@@ -27,7 +34,7 @@ def render(report: Report, kind: str = "week") -> str:
     start, end = report.start, report.end
 
     lines: list[str] = []
-    lines.append(f"## JotTodo {label} · {report.title}")
+    lines.append(f"JotTodo {label} · {report.title}")
     lines.append("")
     if kind == "week":
         span = (
@@ -44,20 +51,24 @@ def render(report: Report, kind: str = "week") -> str:
         lines.append("")
         return "\n".join(lines)
 
-    lines.append(f"| 项目 | 数值 |")
-    lines.append(f"|---|---|")
-    lines.append(f"| 承诺数 | {report.commitments} 条 |")
-    lines.append(f"| 　达成 | {report.fulfilled} |")
-    lines.append(f"| 　违约 | {report.missed} |")
-    lines.append(f"| 　撤回 | {report.cancelled} |")
-    lines.append(f"| 达成率 | {_rate(report)} |")
-    lines.append(f"| ddl 到期 | {report.ddl_met + report.ddl_missed} 条（按时 {report.ddl_met} / 超期 {report.ddl_missed}） |")
-    lines.append(f"| 改期 | {report.superseded} 次 |")
-    lines.append(f"| 手动补记 | {report.manual} 次 |")
+    # 不再用表格：竖线在窄窗口里会打断阅读，改成「标签 + 数值」的分组
+    lines.append(_pad("承诺数") + f"{report.commitments} 条")
+    lines.append(_pad("达成率") + _rate(report))
+    lines.append(_pad("　达成") + str(report.fulfilled))
+    lines.append(_pad("　违约") + str(report.missed))
+    lines.append(_pad("　撤回") + str(report.cancelled))
+    lines.append(_pad("　改期") + str(report.superseded))
+    lines.append("")
     lines.append(
-        f"| 估时偏差 | {_delta(report.est_median_delta)}（样本 {report.est_samples} 条） |"
+        _pad("ddl 到期")
+        + f"{report.ddl_met + report.ddl_missed} 条"
+        + f"（按时 {report.ddl_met}，超期 {report.ddl_missed}）"
     )
-    lines.append(f"| 完成任务数 | {report.tasks_done} |")
+    lines.append(_pad("手动补记") + f"{report.manual} 次")
+    lines.append(
+        _pad("估时偏差") + f"{_delta(report.est_median_delta)}（样本 {report.est_samples} 条）"
+    )
+    lines.append(_pad("完成任务") + f"{report.tasks_done} 条")
     lines.append("")
 
     # 一句人话总结
@@ -67,11 +78,10 @@ def render(report: Report, kind: str = "week") -> str:
             parts.append(f"没做到 {report.missed} 次")
         if report.cancelled:
             parts.append(f"撤回 {report.cancelled} 次")
-        lines.append("> " + "，".join(parts) + "。")
+        lines.append("，".join(parts) + "。")
         if report.manual:
-            lines.append(">")
             lines.append(
-                f"> 其中 {report.manual} 次是事后补记的完成时间——"
+                f"其中 {report.manual} 次是事后补记的完成时间——"
                 "这类数据靠自觉，报告里单列出来供你判断。"
             )
         lines.append("")

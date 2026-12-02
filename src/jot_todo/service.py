@@ -422,3 +422,44 @@ def report(session: Session, kind: str = "week", month: str | None = None) -> st
 
 def set_stats(session: Session, enabled: bool) -> None:
     session.set_config(stats_enabled=enabled)
+
+
+# ------------------------------------------------------------------ 语录
+
+PHRASES_FILE = "phrases.txt"
+
+DEFAULT_PHRASES = [
+    "今天你 JOT 了没",
+    "随手记一条",
+    "先记下来，再想怎么做",
+    "写下来就成功了一半",
+    "别让它只是个念头",
+    "答应自己的事，记一笔",
+    "一件一件，总会做完",
+]
+
+_PHRASES_HEADER = """# 顶部这句话就从这里取，一行一条，# 开头的行会被忽略。
+# 想自己加词条，直接在下面添一行、保存、再打开程序即可。
+
+"""
+
+
+def phrases(session: Session) -> list[str]:
+    """读数据目录里的 phrases.txt；没有就按默认内容创建一份，方便用户自己改。"""
+    path = session.store.home / PHRASES_FILE
+    if not path.exists():
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(
+                _PHRASES_HEADER + "\n".join(DEFAULT_PHRASES) + "\n", encoding="utf-8"
+            )
+        except OSError:
+            return list(DEFAULT_PHRASES)
+
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return list(DEFAULT_PHRASES)
+
+    picked = [line.strip() for line in lines if line.strip() and not line.strip().startswith("#")]
+    return picked or list(DEFAULT_PHRASES)
