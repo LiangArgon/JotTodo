@@ -24,3 +24,6 @@ htmlcov/
 .vscode/
 .idea/
 .DS_Store
+
+# 输入法 / 运行中间产物写下的日志，与项目无关
+*.log
