@@ -508,8 +508,9 @@ def phrases(session: Session) -> list[str]:
 PHRASE_TEMPLATE = "今天你{title}了没"
 #: 太长的标题塞进语录会变成一句念不完的话，超过这个长度就不生成
 PHRASE_MAX_TITLE = 12
-#: 待办派生出来的句子权重低一些，免得语录只剩任务名
-PHRASE_TASK_WEIGHT = 0.35
+#: 待办派生句的「整组权重」：不论有几条未完成待办，整组都只占这么多，
+#: 这样它们的总占比不会随待办数量变化（句数越多，单句分到越少）。
+PHRASE_TASK_GROUP_WEIGHT = 0.25
 #: 静态句子（含用户自己写的）的权重
 PHRASE_STATIC_WEIGHT = 1.0
 #: 「今日待办剩余 x 条」这类数字句的权重
@@ -548,18 +549,26 @@ def phrase_pool(session: Session) -> list[Phrase]:
 
     state = session.state
     now = session.now()
+    task_phrases: list[Phrase] = []
     for task in state.visible_tasks():
         if task.done_at is not None:
             continue
         title = task.title.strip()
         if 1 <= len(title) <= PHRASE_MAX_TITLE:
-            pool.append(
+            task_phrases.append(
                 Phrase(
                     text=PHRASE_TEMPLATE.format(title=title),
-                    weight=PHRASE_TASK_WEIGHT,
+                    weight=PHRASE_TASK_GROUP_WEIGHT,
                     kind="task",
                 )
             )
+    # 整组权重固定，内部平摊：1 条待办时它拿到全部，10 条时每条只拿 1/10，
+    # 但「今天你 xx 了没」这一类合计占比始终一样。
+    if task_phrases:
+        each = PHRASE_TASK_GROUP_WEIGHT / len(task_phrases)
+        for phrase in task_phrases:
+            phrase.weight = each
+    pool.extend(task_phrases)
 
     today_left = this_week_left = 0
     for task in state.visible_tasks():

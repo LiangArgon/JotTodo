@@ -107,6 +107,29 @@ class Phrases(unittest.TestCase):
         )
 
 
+class PhraseShare(unittest.TestCase):
+    """待办派生句的总占比不能随待办条数变化。"""
+
+    def share(self, count: int) -> float:
+        home = workdir()
+        try:
+            with Session.open(home=home, clock=FixedClock(t("2026-12-02 09:00"))) as s:
+                for index in range(count):
+                    service.add(s, f"科目{index}")
+                pool = service.phrase_pool(s)
+        finally:
+            shutil.rmtree(home, ignore_errors=True)
+        task = sum(p.weight for p in pool if p.kind == "task")
+        total = sum(p.weight for p in pool)
+        return task / total
+
+    def test_share_is_constant(self) -> None:
+        two = self.share(2)
+        ten = self.share(10)
+        self.assertAlmostEqual(two, ten, places=3)
+        self.assertLess(two, 0.08)  # 总量也要小
+
+
 class StatPhrases(unittest.TestCase):
 
     def setUp(self) -> None:
