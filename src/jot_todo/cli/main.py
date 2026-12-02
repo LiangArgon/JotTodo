@@ -18,21 +18,12 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
-from ..core import parse, stats
-from ..core.model import StarLevel, StarResult, is_breach
-from ..core.state import (
-    STAR_ADD,
-    STAR_SETTLE,
-    TASK_ADD,
-    TASK_DONE,
-    TASK_EDIT,
-    TASK_RM,
-    TASK_UNDONE,
-    State,
-)
+from .. import service
+from ..core.model import StarResult, is_breach
+from ..core.state import State
 from ..store.session import Session
-from . import format as fmt
-from .report import render as render_report
+from ..text import fmt
+from ..text.report import render as render_report
 
 PROG = "jot"
 
@@ -54,79 +45,36 @@ def require_task(session: Session, raw_id: str):
         raise UserError(exc.args[0] if exc.args else "找不到该任务") from None
 
 
-def parse_time(spec: str, now, what: str, forward: bool = True) -> parse.Resolved:
-    """解析时间词条；看不懂就转成用户能读的错误。顺延之类的提示直接给出。
-
-    `forward=False` 用于补记（`done --at`）：过去的时刻按过去算，不会被推到明年。
-    """
-    try:
-        resolved = parse.resolve(spec, now, forward=forward)
-    except ValueError as exc:
-        raise UserError(f"{what}：{exc}") from None
-    if resolved.has_note:
-        print(f"提示：{resolved.note}", file=sys.stderr)
-    return resolved
-
-
 FIELD_LABEL = {"title": "标题", "ddl": "ddl", "imp": "重要程度", "est_min": "预估用时"}
-
-
-def sort_key(task, session: Session, now):
-    """排序：有星标的排前面，然后是「离到期最近」、ddl、重要程度（DESIGN 第 8 节）。"""
-    active = session.state.stars.active_for_task(task.task_id, now)
-    soonest = min((s.expires_at for s in active), default=None)
-    risk = (soonest - now).total_seconds() if soonest else float("inf")
-    ddl = (task.ddl - now).total_seconds() if task.ddl else float("inf")
-    order = int(task.task_id) if task.task_id.isdigit() else 0
-    return (0 if active else 1, risk, ddl, -task.imp, order)
-
-
-def emit_settle(session: Session, star, result: StarResult, settled_at, reason: str) -> None:
-    session.emit(
-        STAR_SETTLE,
-        star=star.star_id,
-        result=result.value,
-        settled_at=settled_at.isoformat() if settled_at else None,
-        reason=reason,
-    )
 
 
 # ----------------------------- 子命令 -----------------------------
 
 
 def cmd_add(session: Session, args: argparse.Namespace) -> int:
-    now = session.now()
-    ddl = parse_time(args.ddl, now, "--ddl").moment if args.ddl else None
-    if ddl is not None and ddl < now:
-        print(f"提示：ddl {fmt.fmt_dt(ddl)} 已经过去了，记下来没问题，但这条一出生就超期", file=sys.stderr)
-    task_id = session.state.next_task_id()
-    session.emit(
-        TASK_ADD,
-        task=task_id,
-        title=args.title,
-        created_at=now.isoformat(),
-        ddl=ddl.isoformat() if ddl else None,
-        imp=args.imp,
-        est_min=args.est,
-    )
-    extra = f"，ddl {fmt.fmt_dt(ddl)}" if ddl else ""
-    print(f"已记下 #{task_id}「{args.title}」{extra}")
-    print(f"  想圈出时间就说：{PROG} star {task_id} --level 1")
+    outcome = service.add(session, args.title, args.ddl, args.imp, args.est)
+    if outcome.note:
+        print(f"提示：{outcome.note}", file=sys.stderr)
+    if outcome.ddl_passed:
+        print(
+            f"提示：ddl {fmt.fmt_dt(outcome.task.ddl)} 已经过去了，"
+            "记下来没问题，但这条一出生就超期",
+            file=sys.stderr,
+        )
+    extra = f"，ddl {fmt.fmt_dt(outcome.task.ddl)}" if outcome.task.ddl else ""
+    print(f"已记下 #{outcome.task.task_id}「{outcome.task.title}」{extra}")
+    print(f"  想圈出时间就说：{PROG} star {outcome.task.task_id} --level 1")
     return 0
 
 
 def cmd_list(session: Session, args: argparse.Namespace) -> int:
     now = session.now()
-    tasks = [t for t in session.state.visible_tasks() if args.all or t.done_at is None]
-    if args.star:
-        tasks = [t for t in tasks if session.state.stars.active_for_task(t.task_id, now)]
-
-    breach_counts = stats.task_breach_counts(session.state) if session.stats_enabled else {}
+    rows = service.rows(session, include_done=args.all, only_starred=args.star)
 
     if args.json:
         payload = []
-        for task in tasks:
-            active = session.state.stars.active_for_task(task.task_id, now)
+        for row in rows:
+            task = row.task
             item: dict[str, Any] = {
                 "id": task.task_id,
                 "title": task.title,
@@ -140,46 +88,44 @@ def cmd_list(session: Session, args: argparse.Namespace) -> int:
                         "expires_at": s.expires_at.isoformat(),
                         "remaining_seconds": int((s.expires_at - now).total_seconds()),
                     }
-                    for s in active
+                    for s in row.stars
                 ],
             }
             if session.stats_enabled:
-                item["breaches"] = breach_counts.get(task.task_id, 0)
+                item["breaches"] = row.breaches
             payload.append(item)
         print(json.dumps(payload, ensure_ascii=False, indent=1))
         return 0
 
-    if not tasks:
+    if not rows:
         hint = "没有星标中的待办" if args.star else "没有待办，随手记一条吧"
         print(f"（{hint}）")
         return 0
 
-    rows = []
-    for task in sorted(tasks, key=lambda t: sort_key(t, session, now)):
-        active = session.state.stars.active_for_task(task.task_id, now)
+    table: list[list[str]] = []
+    for row in rows:
+        task = row.task
         ddl = fmt.fmt_dt(task.ddl)
-        if task.ddl and task.done_at is None and task.ddl <= now:
+        if row.ddl_overdue:
             ddl += " !"
-        status = "已完成" if task.done_at else ("已删除" if task.deleted else "未完成")
-        row = [
+        cells = [
             task.task_id,
             task.title,
             ddl,
             fmt.fmt_imp(task.imp),
             f"{task.est_min}m" if task.est_min else "—",
-            status,
+            row.status,
         ]
         if session.stats_enabled:  # 统计关掉时不显示违约（DESIGN 5.5）
-            count = breach_counts.get(task.task_id, 0)
-            row.append(str(count) if count else "")
-        row.append(fmt.fmt_stars(active, now))
-        rows.append(row)
+            cells.append(str(row.breaches) if row.breaches else "")
+        cells.append(fmt.fmt_stars(row.stars, now))
+        table.append(cells)
 
     headers = ["ID", "标题", "ddl", "重要", "预估", "状态"]
     if session.stats_enabled:
         headers.append("违约")
     headers.append("星标")
-    print(fmt.table(headers, rows))
+    print(fmt.table(headers, table))
     return 0
 
 
@@ -250,178 +196,78 @@ def cmd_show(session: Session, args: argparse.Namespace) -> int:
 
 
 def cmd_star(session: Session, args: argparse.Namespace) -> int:
+    outcome = service.star(session, args.id, args.level, args.window)
+    if outcome.note:
+        print(f"提示：{outcome.note}", file=sys.stderr)
     now = session.now()
-    task = require_task(session, args.id)
-    if not task.is_open:
-        raise UserError(f"#{task.task_id} 已完成或已删除，不能再加星标")
-
-    level = StarLevel(args.level)
-    try:
-        resolved = parse.resolve_window(args.window, level, now)
-    except ValueError as exc:
-        raise UserError(str(exc)) from None
-    if resolved.has_note:
-        print(f"提示：{resolved.note}", file=sys.stderr)
-    expires = resolved.moment
-
-    superseded = [
-        old
-        for old in session.state.stars.active_for_task(task.task_id, now)
-        if old.level is level
-    ]
-    for old in superseded:
-        emit_settle(session, old, StarResult.SUPERSEDED, now, "overwritten")
-
-    star_id = session.state.next_star_id()
-    session.emit(
-        STAR_ADD,
-        star=star_id,
-        task=task.task_id,
-        level=int(level),
-        window_spec=args.window or level.label,
-        set_at=now.isoformat(),
-        expires_at=expires.isoformat(),
+    print(
+        f"#{outcome.task.task_id}「{outcome.task.title}」"
+        f"→ L{int(outcome.star.level)}「{outcome.star.level.label}」"
     )
-    print(f"#{task.task_id}「{task.title}」→ L{int(level)}「{level.label}」")
-    print(f"  到期 {fmt.fmt_dt(expires)}，还剩 {fmt.fmt_remaining(expires, now)}")
-    if superseded:
-        print(f"  （同等级原有一条，已按改期处理，不计违约）")
+    print(
+        f"  到期 {fmt.fmt_dt(outcome.star.expires_at)}，"
+        f"还剩 {fmt.fmt_remaining(outcome.star.expires_at, now)}"
+    )
+    if outcome.superseded:
+        print("  （同等级原有一条，已按改期处理，不计违约）")
     return 0
 
 
 def cmd_unstar(session: Session, args: argparse.Namespace) -> int:
-    now = session.now()
-    task = require_task(session, args.id)
-    targets = [
-        s
-        for s in session.state.stars.active_for_task(task.task_id, now)
-        if args.level is None or int(s.level) == args.level
-    ]
-    if not targets:
-        raise UserError(f"#{task.task_id} 没有可取消的星标")
-    for star in targets:
-        emit_settle(session, star, StarResult.CANCELLED, now, "manual")
-        print(f"已取消 #{task.task_id} 的 L{int(star.level)}「{star.level.label}」（不计违约，但计入达成率分母）")
+    cancelled = service.unstar(session, args.id, args.level)
+    for star in cancelled:
+        print(
+            f"已取消 #{star.task_id} 的 L{int(star.level)}「{star.level.label}」"
+            "（不计违约，但计入达成率分母）"
+        )
     return 0
 
 
 def cmd_done(session: Session, args: argparse.Namespace) -> int:
-    now = session.now()
-    task = require_task(session, args.id)
-    if task.done_at is not None:
-        raise UserError(
-            f"#{task.task_id} 已经完成了"
-            f"（要改完成时间请先 `{PROG} undone {task.task_id}`）"
-        )
-
-    if getattr(args, "at", None):
-        # 补记是面向过去的，不能让「今年已过去」被推到明年
-        done_at = parse_time(args.at, now, "--at", forward=False).moment
-        source = "manual"
-        # DESIGN 4.3：不能填未来，也不能早于任务创建时刻
-        if done_at > now:
-            raise UserError(
-                f"完成时刻不能是未来（现在 {now:%m-%d %H:%M}，"
-                f"--at 解析得到 {done_at:%m-%d %H:%M}）"
-            )
-        if done_at < task.created_at:
-            raise UserError(
-                f"完成时刻不能早于任务创建时刻"
-                f"（这条记于 {task.created_at:%m-%d %H:%M}，"
-                f"--at 解析得到 {done_at:%m-%d %H:%M}）"
-            )
-    else:
-        done_at = now
-        source = "auto"
-
-    spend = getattr(args, "spend", None)
-    if spend is not None and spend <= 0:
-        raise UserError("--spend 必须是正数分钟")
-
-    session.emit(
-        TASK_DONE,
-        task=task.task_id,
-        done_at=done_at.isoformat(),
-        done_at_source=source,
-        spend_min=spend,
-    )
-    head = f"✓ 完成「{task.title}」"
-    if source == "manual":
-        head += f"（补记于 {done_at:%m-%d %H:%M}）"
+    outcome = service.done(session, args.id, args.at, args.spend)
+    head = f"✓ 完成「{outcome.task.title}」"
+    if outcome.source == "manual":
+        head += f"（补记于 {outcome.done_at:%m-%d %H:%M}）"
     print(head)
 
-    for star in session.state.stars.for_task(task.task_id):
+    for change in outcome.changes:
+        star = change.star
         label = f"L{int(star.level)}「{star.level.label}」"
-        if star.result is StarResult.ACTIVE:
-            if done_at < star.expires_at:
-                emit_settle(session, star, StarResult.FULFILLED, done_at, "done")
-                print(f"  {label}承诺达成 ✓")
-            else:  # 兜底：正常情况下到期项已在 settle_due 里结算过
-                emit_settle(session, star, StarResult.MISSED, star.expires_at, "expired")
-                print(f"  {label}窗口已过，仍是违约")
-        elif star.result is StarResult.MISSED and done_at < star.expires_at:
-            # 补记的完成时刻落在窗口内 → 改判为达成（DESIGN 4.3 第 3 条）
-            emit_settle(session, star, StarResult.FULFILLED, done_at, "backdated")
+        if change.kind == "fulfilled":
+            print(f"  {label}承诺达成 ✓")
+        elif change.kind == "backdated":
             print(f"  {label}补记时间在窗口内，已改判为达成 ✓")
-        elif star.result is StarResult.MISSED:
+        elif getattr(args, "at", None):
             # 补记的时间也在窗口外：如实说明救不回来，别让人以为补记能洗白
             print(
                 f"  {label}窗口 {fmt.fmt_dt(star.expires_at)} 就到期了，"
-                f"补记的 {fmt.fmt_dt(done_at)} 仍然在外 → 仍记违约"
+                f"补记的 {fmt.fmt_dt(outcome.done_at)} 仍然在外 → 仍记违约"
             )
+        else:
+            print(f"  {label}窗口已过，仍是违约")
     return 0
 
 
 def cmd_undone(session: Session, args: argparse.Namespace) -> int:
-    now = session.now()
-    task = require_task(session, args.id)
-    if task.done_at is None:
-        raise UserError(f"#{task.task_id} 还没完成，不用取消")
-
-    session.emit(TASK_UNDONE, task=task.task_id)
+    task, _ = service.task_detail(session, args.id)
+    changes = service.undone(session, args.id)
     print(f"已取消完成「{task.title}」")
-
-    for star in session.state.stars.for_task(task.task_id):
-        if star.result is not StarResult.FULFILLED:
-            continue
-        if now < star.expires_at:
-            # 还在窗口内：恢复为有效
-            emit_settle(session, star, StarResult.ACTIVE, None, "undone")
-            print(f"  L{int(star.level)}「{star.level.label}」恢复为有效")
+    for change in changes:
+        label = f"L{int(change.star.level)}「{change.star.level.label}」"
+        if change.kind == "restored":
+            print(f"  {label}恢复为有效")
         else:
-            # 已经过窗口：改判为违约（防「先打钩再取消」，DESIGN 4.4）
-            emit_settle(session, star, StarResult.MISSED, star.expires_at, "expired")
-            print(f"  L{int(star.level)}「{star.level.label}」窗口已过，改判为违约")
+            print(f"  {label}窗口已过，改判为违约")
     return 0
 
 
 def cmd_edit(session: Session, args: argparse.Namespace) -> int:
-    now = session.now()
-    task = require_task(session, args.id)
-    title_before = task.title
-
-    changes: list[tuple[str, object]] = []
-    if getattr(args, "title", None) is not None:
-        if not args.title.strip():
-            raise UserError("标题不能为空")
-        changes.append(("title", args.title))
-    if getattr(args, "ddl", None) is not None:
-        changes.append(("ddl", parse_time(args.ddl, now, "--ddl").moment.isoformat()))
-    if getattr(args, "imp", None) is not None:
-        changes.append(("imp", int(args.imp)))
-    if getattr(args, "est", None) is not None:
-        if args.est <= 0:
-            raise UserError("--est 必须是正数分钟")
-        changes.append(("est_min", int(args.est)))
-
-    if not changes:
-        raise UserError("没说要改什么，可以加 --title / --ddl / --imp / --est")
-
-    for field, value in changes:
-        session.emit(TASK_EDIT, task=task.task_id, field=field, value=value)
-
-    print(f"已修改 #{task.task_id}「{title_before}」：")
-    for field, value in changes:
+    title_before = service.task_detail(session, args.id)[0].title
+    outcome = service.edit(
+        session, args.id, title=args.title, ddl=args.ddl, imp=args.imp, est=args.est
+    )
+    print(f"已修改 #{outcome.task.task_id}「{title_before}」：")
+    for field, value in outcome.changes:
         if field == "ddl" and isinstance(value, str):
             shown: object = fmt.fmt_dt(datetime.fromisoformat(value))
         else:
@@ -432,9 +278,9 @@ def cmd_edit(session: Session, args: argparse.Namespace) -> int:
 
 def cmd_rm(session: Session, args: argparse.Namespace) -> int:
     now = session.now()
-    task = require_task(session, args.id)
+    task, _ = service.task_detail(session, args.id)
     if task.deleted:
-        raise UserError(f"#{task.task_id} 已经删过了")
+        raise InputError(f"#{task.task_id} 已经删过了")
 
     active = session.state.stars.active_for_task(task.task_id, now)
     print(f"将删除 #{task.task_id}「{task.title}」")
@@ -461,10 +307,7 @@ def cmd_rm(session: Session, args: argparse.Namespace) -> int:
             print("已取消，什么都没删")
             return 2
 
-    for star in active:
-        # 删除任务 = 撤回承诺，与手动 unstar 同性质：不计违约（DESIGN 4.5 / 5.2）
-        emit_settle(session, star, StarResult.CANCELLED, now, "task_removed")
-    session.emit(TASK_RM, task=task.task_id, confirmed=True)
+    service.remove(session, task.task_id)
     print(f"已删除 #{task.task_id}")
     return 0
 
@@ -477,21 +320,9 @@ def cmd_report(session: Session, args: argparse.Namespace) -> int:
         )
         return 2  # DESIGN 6.1：被开关拒绝的退出码
 
-    now = session.now()
     month = getattr(args, "month", None)
-    if month is not None:
-        try:
-            bucket = stats.month_bounds(now, month or None)
-        except ValueError as exc:
-            raise UserError(str(exc)) from None
-        kind = "month"
-        title = f"{bucket[0].year} 年 {bucket[0].month} 月"
-    else:
-        bucket = stats.week_bounds(now)
-        kind = "week"
-        title = stats.iso_week_label(bucket[0])
-
-    report = stats.build_report(session.state, bucket, title, now)
+    kind = "month" if month is not None else "week"
+    report = service.report(session, kind, month or None)
 
     if getattr(args, "json", False):
         print(json.dumps(report.to_dict(), ensure_ascii=False, indent=1))
@@ -517,7 +348,7 @@ def cmd_config(session: Session, args: argparse.Namespace) -> int:
         return 0
 
     enabled = choice == "on"
-    session.set_config(stats_enabled=enabled)
+    service.set_stats(session, enabled)
     print(f"统计展示已{'打开' if enabled else '关闭'}。")
     if not enabled:
         print("  注意：关的是展示，不是记账——结算事件照常写进日志，重新打开后历史还在。")
@@ -609,6 +440,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("config", help="看 / 改设置")
     p.add_argument("--stats", choices=("on", "off"), help="统计展示开关")
 
+    sub.add_parser("gui", help="打开图形界面（也可以直接双击 jot-gui.cmd）")
+
     return parser
 
 
@@ -622,6 +455,22 @@ def main(argv: list[str] | None = None, clock: Any = None) -> int:
 
     args = build_parser().parse_args(argv)
     wants_json = bool(getattr(args, "json", False))
+
+    # 图形界面自己管会话（它要长时间开着，不能套在「一条命令一个会话」里）
+    if args.command == "gui":
+        from ..gui.app import main as gui_main
+
+        try:
+            gui_main(
+                home=Path(args.data_dir) if args.data_dir else None,
+                clock=clock,
+            )
+        except Exception as exc:  # noqa: BLE001 - 例如没装 tkinter
+            print(f"错误：无法打开图形界面（{exc}）", file=sys.stderr)
+            print("可以先用命令行版本：jot -h", file=sys.stderr)
+            return 1
+        return 0
+
     handler = HANDLERS[args.command]
 
     try:

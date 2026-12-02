@@ -30,6 +30,7 @@
 | v0.6 | 第 3 步实现：完整词条表、`done --at` 补记、`edit`、`rm`；词条解析新增 `forward` 方向参数（补记不顺延） | 实现修订 |
 | v0.7 | **删除任务不再计违约**（结算为 `cancelled`，与手动取消同类）；违约只剩「到期没做完」一种；`rm` 确认接受 `1/0` | 用户要求 |
 | v0.8 | 第 4 步实现：`report` 周报/月报、`config --stats`、`list` 新增违约列；补充 ddl 分桶口径（按 ddl 所在桶） | 实现修订 |
+| v0.9 | 第 6 步实现图形界面（Tkinter，零依赖）：抽出 `service` 业务层供 CLI 与 GUI 共用；输出格式化移入 `text/`；界面不再列进「不做清单」 | 用户要求 |
 
 ---
 
@@ -428,17 +429,34 @@ JotTodo/
 │   │   ├── settle.py      结算（最小堆）
 │   │   ├── state.py       事件 schema 与重放
 │   │   └── stats.py       分桶聚合（周报 / 月报的算数部分）
+│   ├── service.py   # 业务动作：校验 + 写事件 + 结算，CLI 与 GUI 共用
 │   ├── store/       # session.py：events.jsonl + snapshot.json + config.json
-│   ├── cli/         # main.py 命令分发、format.py 表格、report.py 报告排版
+│   ├── text/        # 输出格式化：fmt.py 表格、report.py 报告排版（只排版不算账）
+│   ├── cli/         # main.py 参数解析与命令分发
+│   ├── gui/         # app.py Tkinter 窗口
 │   └── __main__.py
-├── tests/           # 只测 core 为主，外加命令行的端到端用例
+├── tests/           # core / service / cli / gui 四类用例
 ├── examples/        # 演示脚本与真实会话记录
-├── docs/            # 本文件、USAGE.md、KNOWN_ISSUES.md、截图
+├── docs/            # 本文件、USAGE.md、截图、KNOWN_ISSUES.md
 ├── README.md
 ├── LICENSE
 ├── pyproject.toml
 └── requirements.txt
 ```
+
+依赖方向（单向，没有回头路）：
+
+```
+cli ─┐
+gui ─┼─▶ service ─▶ core
+text ┘        │
+              └─▶ store ─▶ core
+```
+
+- `core` 不知道有界面，也不知道文件在哪；
+- `service` 知道「怎么做事」，不知道「怎么说话」（返回结果对象，不打印）；
+- `text` 只排版；
+- `cli` / `gui` 只负责把结果说给人听、把点击变成 `service.*` 调用。
 
 依赖方向单向：`cli → store → core`，`core` 不 import 任何上层。界面层再薄也不会污染逻辑——这直接对应作业第四节「核心逻辑与界面分离」。
 
@@ -455,8 +473,8 @@ JotTodo/
 | 事件溯源（追加日志 + 重放） | 撤销、改判、状态可审计；`settle` 多次写入取最后一条 | `core/state.py` `State.apply()`、`store/session.py` |
 | 半开区间的边界判定 | `set_at <= now < expires_at`，正好到点即失效 | `core/model.py` `is_active()` |
 | 分桶聚合与**最终状态去重** | 周报按 ISO 周、月报按自然月；同一星标多条 settle 取最新 | `core/stats.py` `build_report()` |
-| 排序与比较键 | 列表按「剩余时间 ÷ 预估用时」排序，优先列出风险高的 | `cli/main.py` `sort_key()` |
-| 规则表驱动的字符串解析 | 日期词 × 时段词组合解析 | 【待填（第 3 步）】 |
+| 排序与比较键 | 列表按「剩余时间 ÷ 预估用时」排序，优先列出风险高的 | `service.py` `rows()` |
+| 规则表驱动的字符串解析 | 日期词 × 时段词组合解析 | `core/parse.py` `resolve()` |
 | 分层与依赖单向 | `core/` 不触碰 I/O，时间经 `Clock` 注入，测试可拨表 | `core/clock.py` `FixedClock` |
 
 ---
@@ -466,10 +484,9 @@ JotTodo/
 | 不做 | 理由 |
 |---|---|
 | **重复任务（daily / weekly / 每 N 天）** | 用户决定砍掉。它会无限生成实例，且与星标结算交叉后边界组合爆炸，收益远小于风险 |
-| 手机 App | Python 生态打包与真机调试成本过高；作业明确不要求图形界面与公网部署 |
+| 手机 App | Python 生态打包与真机调试成本过高；作业明确不要求公网部署 |
 | 云同步 / 多用户 / 账号 | 与「本地个人承诺追踪」的定位无关，且引入密钥管理风险 |
 | 系统级通知推送 | 只在命令执行时提示当前星标；推送需要常驻进程，与「无后台进程」的设计冲突 |
-| 图形界面（MVP） | 作业不要求。可选后置：Tkinter 置顶小挂件，只读 core，坏了不影响交付 |
 | 编辑历史事件 | 日志只追加。改错只能追加新的补偿事件 |
 | 阻止用户手填虚假完成时间 | 技术上无法验证。改为显示「手动补记次数」让数字透明（5.4） |
 

@@ -102,6 +102,15 @@ python examples/demo_step3.py
 python examples/demo_step4.py
 ```
 
+#### 第 6 步：图形界面
+
+- Tkinter 写的桌面窗口，**零第三方依赖**（跟着 Python 自带）；
+- 与命令行共用 `service` 层：界面不算账、不判状态，只调 `service.*` 并把结果画出来；
+- 适配高 DPI（否则 150% 缩放下字会糊、布局会被裁），窗口大小随屏幕自适应；
+- 界面测试用「建窗口 → 点按钮 → 断言表格内容」的方式跑，没有桌面环境时自动跳过。
+
+打开方式：双击 `jot-gui.cmd`，或 `jot gui` / `python -m jot_todo gui`。
+
 
 ---
 
@@ -114,7 +123,7 @@ python examples/demo_step4.py
 | 最小堆 | 到期结算只处理到期项，`O(k log n)`，对比全表 `O(n)` |
 | 事件溯源 | 只追加的事件日志 + 重放，支持撤销与审计 |
 | 分桶聚合 | 周报按 ISO 周、月报按自然月 |
-| 分层 | `cli → store → core` 单向依赖，`core` 零 I/O |
+| 分层 | `cli` / `gui` / `text` → `service` → `core`，`core` 零 I/O、零 `datetime.now()` |
 
 四个关键设计判断（详见 DESIGN.md）：
 
@@ -146,8 +155,9 @@ cd JotTodo
 | 方式 | 命令 | 说明 |
 |---|---|---|
 | 仓库自带启动脚本（Windows） | `jot.cmd add "写报告" --ddl 明天` | 零配置，脚本内部把 `src` 加进 `PYTHONPATH` |
+| 图形界面（双击） | `jot-gui.cmd` | 同一个启动器思路，打开窗口 |
 | 模块方式（任意系统） | `python -m jot_todo add "写报告" --ddl 明天` | 需要 `PYTHONPATH=src`（PowerShell：`$env:PYTHONPATH="src"`） |
-| 装成全局命令 | `python -m pip install -e .` 之后直接 `jot add ...` | 装完在任何目录都能用 |
+| 装成全局命令 | `python -m pip install -e .` 之后直接 `jot add ...` / `jot gui` | 装完在任何目录都能用 |
 
 数据默认存在 `~/.jottodo/`，可用环境变量 `JOTTODO_HOME` 或 `--data-dir` 指到别处（试用时建议指到临时目录）。
 
@@ -169,7 +179,26 @@ jot show 1                                           # 看这条的承诺流水
 
 ## 4. 功能展示
 
-【待填：截图 + 示例输入输出】
+### 图形界面
+
+![JotTodo 主窗口](docs/screenshot-gui.png)
+
+一条命令或双击 `jot-gui.cmd` 打开（`jot gui` 也行）。窗口里能做全部操作：记一条、选一条、给今天 / 这周 / 自定义期限、打钩、取消打钩、撤回承诺、编辑、删除、看周报、开关统计、窗口置顶。
+
+界面和命令行**共用同一套数据和规则**（`service` 层），所以在命令行里做的操作，打开窗口就能看到；反过来也一样。
+
+### 命令行
+
+```bash
+$ jot add "写计概大作业" --ddl 明天 --imp 4 --est 90
+已记下 #1「写计概大作业」，ddl 12-03 23:59
+
+$ jot star 1 --level 1
+#1「写计概大作业」→ L1「今天」
+  到期 12-02 23:59，还剩 23.2h
+```
+
+完整会话见 [examples/session_step2.md](examples/session_step2.md)。
 
 ---
 
