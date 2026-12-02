@@ -1,9 +1,10 @@
 """图形界面层：Tkinter。
 
 规矩：这一层**不算账、不判状态**，只做三件事——
-把 `service.rows()` 的结果画成表格、把按钮点击变成 `service.*` 调用、把错误弹给用户。
+把 `service.rows()` 的结果画出来、把点击变成 `service.*` 调用、把错误弹给用户。
 
-所以界面和命令行看到的一定是同一份数据、同一套规则（DESIGN 第 7 节）。
+视觉上对齐 DeepSeek Harness 的界面语言：浅灰底、白色圆角卡片、品牌蓝主按钮、
+克制的灰阶文字（色值与圆角取自它的设计令牌，见 `theme.py`）。
 """
 
 from __future__ import annotations
@@ -18,13 +19,14 @@ from ..core.model import StarLevel
 from ..store.session import Session
 from ..text import fmt
 from ..text.report import render as render_report
+from . import theme
+from .theme import Chip, Card, RoundButton
+from .widgets import TaskList
 
 APP_TITLE = "JotTodo · 随手记"
 
-#: 「重要程度」下拉
 IMPORTANCE = [1, 2, 3, 4, 5]
 
-#: ddl 输入框的下拉预设（也可以直接手打中文词条）
 COMMON_DEADLINES = [
     "",
     "今天",
@@ -38,15 +40,15 @@ COMMON_DEADLINES = [
     "3天后",
 ]
 
-COLUMNS = [
-    ("id", "ID", 44, "center"),
-    ("title", "标题", 280, "w"),
-    ("ddl", "ddl", 100, "center"),
-    ("imp", "重要", 72, "center"),
+COLUMNS: list[tuple[str, str, int, str]] = [
+    ("id", "ID", 40, "center"),
+    ("title", "标题", 240, "w"),
+    ("ddl", "ddl", 116, "center"),
+    ("imp", "重要", 84, "center"),
     ("est", "预估", 56, "center"),
     ("status", "状态", 64, "center"),
-    ("breach", "违约", 44, "center"),
-    ("stars", "承诺", 130, "w"),
+    ("breach", "违约", 46, "center"),
+    ("stars", "承诺", 118, "w"),
 ]
 
 
@@ -62,6 +64,10 @@ class JotApp:
         self.stats_var = tk.BooleanVar(value=True)
         self.topmost_var = tk.BooleanVar(value=False)
 
+        self.rows: list[service.Row] = []
+        self.stats_on = True
+        self.search_var = tk.StringVar()
+
         self._build_ui()
         self.refresh()
 
@@ -69,155 +75,217 @@ class JotApp:
 
     def _build_ui(self) -> None:
         self.root.title(APP_TITLE)
-        # Tk 的字体按「点」算，会自动跟随系统缩放；而 geometry / 列宽按「像素」算，
-        # 不会。两边不一致的后果就是字被放大、列宽没放大，内容全被挤出去。
-        # 所以这里把像素常量统一乘一个缩放系数。
+        # Tk 的字体按「点」算，会自动跟随系统缩放；geometry / 列宽按「像素」算不会。
+        # 两边不一致的后果是字被放大、列宽没放大，内容全被挤出去。
         self.scale = self.root.winfo_fpixels("1i") / 96.0
+        s = self.scale
 
         screen_w = self.root.winfo_screenwidth()
         screen_h = self.root.winfo_screenheight()
-        width = min(int(1000 * self.scale), max(int(760 * self.scale), screen_w - 40))
-        height = min(int(640 * self.scale), max(int(520 * self.scale), screen_h - 80))
+        width = min(int(1020 * s), max(int(780 * s), screen_w - 40))
+        height = min(int(660 * s), max(int(540 * s), screen_h - 80))
         x = max(0, (screen_w - width) // 2)
         y = max(0, (screen_h - height) // 3)
         self.root.geometry(f"{width}x{height}+{x}+{y}")
-        self.root.minsize(int(720 * self.scale), int(460 * self.scale))
-        self.root.option_add("*Font", ("Microsoft YaHei UI", 10))
+        self.root.minsize(int(760 * s), int(520 * s))
+        self.root.configure(bg=theme.PAGE_BG)
 
-        style = ttk.Style(self.root)
-        if "vista" in style.theme_names():
-            style.theme_use("vista")
-        style.configure("Treeview", rowheight=int(26 * self.scale))
-
-        self._build_topbar()
-        self._build_addbar()
-        self._build_table()
+        self._build_header()
+        self._build_add_card()
+        self._build_list_card()
         self._build_actions()
-        self._build_statusbar()
+        self._build_status()
 
-    def _build_topbar(self) -> None:
-        bar = ttk.Frame(self.root, padding=(10, 8, 10, 0))
-        bar.pack(fill="x")
+    def _build_header(self) -> None:
+        s = self.scale
+        bar = tk.Frame(self.root, bg=theme.PAGE_BG)
+        bar.pack(fill="x", padx=int(18 * s), pady=(int(14 * s), int(6 * s)))
 
-        ttk.Label(bar, text="JotTodo", font=("Microsoft YaHei UI", 15, "bold")).pack(side="left")
-        ttk.Label(bar, text="  随手记一条，给它一个期限，到期算账").pack(side="left")
+        left = tk.Frame(bar, bg=theme.PAGE_BG)
+        left.pack(side="left")
+        tk.Label(
+            left, text="JotTodo", bg=theme.PAGE_BG, fg=theme.TEXT,
+            font=theme.font(17, "bold"),
+        ).pack(side="left")
+        tk.Label(
+            left, text="  随手记一条，给它一个期限，到期算账",
+            bg=theme.PAGE_BG, fg=theme.MUTED, font=theme.font(9),
+        ).pack(side="left", pady=(int(4 * s), 0))
 
-        ttk.Button(bar, text="周报", command=self.on_report).pack(side="right", padx=(6, 0))
-        ttk.Checkbutton(
-            bar,
-            text="统计",
-            variable=self.stats_var,
-            command=self.on_toggle_stats,
-        ).pack(side="right", padx=(6, 0))
-        ttk.Checkbutton(
-            bar,
-            text="窗口置顶",
-            variable=self.topmost_var,
-            command=self.on_toggle_topmost,
-        ).pack(side="right", padx=(6, 0))
+        right = tk.Frame(bar, bg=theme.PAGE_BG)
+        right.pack(side="right")
 
-        self.filter_box = ttk.Combobox(
-            bar,
-            textvariable=self.filter_var,
-            values=["未完成", "仅有承诺", "全部"],
-            width=9,
-            state="readonly",
+        self.report_btn = RoundButton(
+            right, "周报", self.on_report, kind="ghost", scale=s,
+            height=30, pad_x=14, bg=theme.PAGE_BG,
         )
-        self.filter_box.pack(side="right", padx=(6, 0))
-        self.filter_box.bind("<<ComboboxSelected>>", lambda _e: self.refresh())
-        ttk.Label(bar, text="显示").pack(side="right")
-    def _build_addbar(self) -> None:
-        bar = ttk.LabelFrame(self.root, text=" 记一条 ", padding=(10, 6))
-        bar.pack(fill="x", padx=10, pady=8)
+        self.report_btn.pack(side="right", padx=(int(8 * s), 0))
+
+        self.topmost_chip = Chip(
+            right, "置顶", self.on_toggle_topmost, scale=s, height=30,
+            pad_x=12, bg=theme.PAGE_BG,
+        )
+        self.topmost_chip.pack(side="right", padx=(int(6 * s), 0))
+
+        self.stats_chip = Chip(
+            right, "统计", self.on_toggle_stats, scale=s, height=30,
+            pad_x=12, bg=theme.PAGE_BG, selected=True,
+        )
+        self.stats_chip.pack(side="right", padx=(int(6 * s), 0))
+
+        filters = tk.Frame(right, bg=theme.PAGE_BG)
+        filters.pack(side="right", padx=(0, int(10 * s)))
+        self.filter_chips: dict[str, Chip] = {}
+        for name in ("未完成", "仅有承诺", "全部"):
+            chip = Chip(
+                filters, name, lambda n=name: self.on_filter(n), scale=s,
+                height=30, pad_x=12, selected=(name == "未完成"), bg=theme.PAGE_BG,
+            )
+            chip.pack(side="left", padx=(0, int(4 * s)))
+            self.filter_chips[name] = chip
+
+    def _build_add_card(self) -> None:
+        s = self.scale
+        self.add_card = Card(self.root, scale=s, pad=int(10 * s), radius=theme.RADIUS_MD)
+        self.add_card.pack(fill="x", padx=int(18 * s), pady=(int(4 * s), int(10 * s)))
+        body = self.add_card.body
+        body.configure(bg=theme.CARD_BG)
 
         self.title_var = tk.StringVar()
         self.ddl_var = tk.StringVar()
         self.imp_var = tk.IntVar(value=3)
         self.est_var = tk.StringVar()
 
-        # 先摆右边的固定控件，再让输入框吃掉剩下的宽度——
-        # 反过来 pack 的话，输入框会把右边的 ddl / 重要 / 预估挤出窗口。
-        ttk.Button(bar, text="记下", command=self.on_add).pack(side="right")
+        inner = tk.Frame(body, bg=theme.CARD_BG)
+        inner.pack(fill="x")
+        inner.columnconfigure(0, weight=1)
 
-        ttk.Label(bar, text="分钟").pack(side="right", padx=(0, 8))
-        est = ttk.Entry(bar, textvariable=self.est_var, width=6)
-        est.pack(side="right", padx=(0, 4))
-        est.bind("<Return>", lambda _e: self.on_add())
-        ttk.Label(bar, text="预估").pack(side="right")
-
-        ttk.Combobox(
-            bar, textvariable=self.imp_var, values=IMPORTANCE, width=4, state="readonly"
-        ).pack(side="right", padx=(0, 10))
-        ttk.Label(bar, text="重要").pack(side="right")
-
-        ddl_box = ttk.Combobox(
-            bar, textvariable=self.ddl_var, values=COMMON_DEADLINES, width=11
+        self.title_entry = tk.Entry(
+            inner, textvariable=self.title_var, relief="flat",
+            bg="#F4F5F9", fg=theme.TEXT, insertbackground=theme.TEXT,
+            font=theme.font(11), highlightthickness=1,
+            highlightbackground="#EDEFF5", highlightcolor=theme.ACCENT,
         )
-        ddl_box.pack(side="right", padx=(0, 10))
-        ddl_box.bind("<Return>", lambda _e: self.on_add())
-        ttk.Label(bar, text="ddl").pack(side="right")
+        self.title_entry.grid(row=0, column=0, sticky="ew", ipady=int(6 * s), padx=(0, int(10 * s)))
+        self.title_entry.bind("<Return>", lambda _e: self.on_add())
 
-        entry = ttk.Entry(bar, textvariable=self.title_var)
-        entry.pack(side="left", fill="x", expand=True, padx=(0, 10))
-        entry.bind("<Return>", lambda _e: self.on_add())
-        self.title_entry = entry
+        def label(parent, text):
+            return tk.Label(parent, text=text, bg=theme.CARD_BG, fg=theme.MUTED, font=theme.font(9))
 
-    def _build_table(self) -> None:
-        frame = ttk.Frame(self.root, padding=(10, 0))
-        frame.pack(fill="both", expand=True)
-
-        self.tree = ttk.Treeview(
-            frame,
-            columns=[c[0] for c in COLUMNS],
-            show="headings",
-            selectmode="browse",
-        )
-        for key, title, width, anchor in COLUMNS:
-            self.tree.heading(key, text=title, command=lambda k=key: self.sort_by(k))
-            self.tree.column(
-                key,
-                width=int(width * self.scale),
-                minwidth=int(width * self.scale * 0.7),
-                anchor=anchor,
-                stretch=(key == "title"),
+        def combo(parent, var, values, width, readonly=False):
+            box = ttk.Combobox(
+                parent, textvariable=var, values=values, width=width,
+                state="readonly" if readonly else "normal", font=theme.font(10),
             )
+            box.bind("<Return>", lambda _e: self.on_add())
+            return box
 
-        scroll = ttk.Scrollbar(frame, orient="vertical", command=self.tree.yview)
-        self.tree.configure(yscrollcommand=scroll.set)
-        self.tree.pack(side="left", fill="both", expand=True)
+        label(inner, "ddl").grid(row=0, column=1, padx=(0, int(4 * s)))
+        self.ddl_box = combo(inner, self.ddl_var, COMMON_DEADLINES, 10)
+        self.ddl_box.grid(row=0, column=2, padx=(0, int(10 * s)))
+
+        label(inner, "重要").grid(row=0, column=3, padx=(0, int(4 * s)))
+        combo(inner, self.imp_var, IMPORTANCE, 3, readonly=True).grid(
+            row=0, column=4, padx=(0, int(10 * s))
+        )
+
+        label(inner, "预估").grid(row=0, column=5, padx=(0, int(4 * s)))
+        est = tk.Entry(
+            inner, textvariable=self.est_var, relief="flat", width=5,
+            bg="#F4F5F9", fg=theme.TEXT, insertbackground=theme.TEXT,
+            font=theme.font(10), highlightthickness=1,
+            highlightbackground="#EDEFF5", highlightcolor=theme.ACCENT,
+        )
+        est.grid(row=0, column=6, ipady=int(5 * s))
+        est.bind("<Return>", lambda _e: self.on_add())
+        label(inner, "分钟").grid(row=0, column=7, padx=(int(4 * s), int(10 * s)))
+
+        self.add_btn = RoundButton(
+            inner, "记下", self.on_add, kind="primary", scale=s,
+            height=32, pad_x=18, bg=theme.CARD_BG,
+        )
+        self.add_btn.grid(row=0, column=8)
+
+    def _build_list_card(self) -> None:
+        s = self.scale
+        self.list_card = Card(
+            self.root, scale=s, pad=int(6 * s), radius=theme.RADIUS_MD, autosize=False
+        )
+        self.list_card.pack(fill="both", expand=True, padx=int(18 * s))
+        self.list_card.body.configure(bg=theme.CARD_BG)
+
+        holder = tk.Frame(self.list_card.body, bg=theme.CARD_BG)
+        holder.pack(fill="both", expand=True)
+
+        self.list = TaskList(
+            holder,
+            scale=s,
+            columns=COLUMNS,
+            on_select=self._on_row_selected,
+            on_menu=self._show_menu,
+            on_activate=lambda task_id: self.on_edit(task_id),
+        )
+        scroll = ttk.Scrollbar(holder, orient="vertical", command=self.list.yview)
+        self.list.configure(yscrollcommand=scroll.set)
+        self.list.pack(side="left", fill="both", expand=True)
         scroll.pack(side="right", fill="y")
 
-        self.tree.tag_configure("overdue", foreground="#c0392b")
-        self.tree.tag_configure("done", foreground="#888888")
-        self.tree.bind("<Double-1>", lambda _e: self.on_edit())
-        self.tree.bind("<Delete>", lambda _e: self.on_remove())
+        self.list.bind("<Delete>", lambda _e: self.on_remove())
 
     def _build_actions(self) -> None:
-        bar = ttk.Frame(self.root, padding=(10, 8))
-        bar.pack(fill="x")
+        s = self.scale
+        self.action_card = Card(self.root, scale=s, pad=int(8 * s), radius=theme.RADIUS_MD)
+        self.action_card.pack(fill="x", padx=int(18 * s), pady=(int(10 * s), int(6 * s)))
+        bar = self.action_card.body
+        bar.configure(bg=theme.CARD_BG)
 
-        ttk.Label(bar, text="对选中的一条：").pack(side="left")
+        tk.Label(
+            bar, text="对选中的一条", bg=theme.CARD_BG, fg=theme.MUTED, font=theme.font(9)
+        ).pack(side="left", padx=(0, int(8 * s)))
 
-        ttk.Button(bar, text="今天", width=6, command=lambda: self.on_star(1)).pack(side="left", padx=2)
-        ttk.Button(bar, text="这周", width=6, command=lambda: self.on_star(2)).pack(side="left", padx=2)
-        ttk.Button(bar, text="自定义…", width=8, command=lambda: self.on_star(3)).pack(side="left", padx=2)
+        self.buttons: dict[str, RoundButton] = {}
 
-        ttk.Separator(bar, orient="vertical").pack(side="left", fill="y", padx=6)
+        def add(key: str, text: str, command: Callable[[], None], kind="secondary") -> None:
+            btn = RoundButton(
+                bar, text, command, kind=kind, scale=s, height=30, pad_x=10,
+                bg=theme.CARD_BG,
+            )
+            btn.pack(side="left", padx=(0, int(5 * s)))
+            self.buttons[key] = btn
 
-        ttk.Button(bar, text="打钩", width=6, command=self.on_done).pack(side="left", padx=2)
-        ttk.Button(bar, text="取消打钩", width=8, command=self.on_undone).pack(side="left", padx=2)
-        ttk.Button(bar, text="撤回承诺", width=9, command=self.on_unstar).pack(side="left", padx=2)
+        add("l1", "今天", lambda: self.on_star(1))
+        add("l2", "这周", lambda: self.on_star(2))
+        add("l3", "自定义", lambda: self.on_star(3))
+        tk.Frame(bar, bg=theme.BORDER_SOFT, width=1).pack(
+            side="left", fill="y", padx=int(5 * s), pady=int(2 * s)
+        )
+        add("done", "打钩", self.on_done)
+        add("undone", "取消", self.on_undone)
+        add("unstar", "撤回", self.on_unstar)
+        tk.Frame(bar, bg=theme.BORDER_SOFT, width=1).pack(
+            side="left", fill="y", padx=int(5 * s), pady=int(2 * s)
+        )
+        add("edit", "编辑", self.on_edit)
+        add("rm", "删除", self.on_remove)
 
-        ttk.Separator(bar, orient="vertical").pack(side="left", fill="y", padx=6)
+        self.refresh_btn = RoundButton(
+            bar, "刷新", self.refresh, kind="ghost", scale=s, height=30, pad_x=10,
+            bg=theme.CARD_BG,
+        )
+        self.refresh_btn.pack(side="right")
 
-        ttk.Button(bar, text="编辑…", width=7, command=self.on_edit).pack(side="left", padx=2)
-        ttk.Button(bar, text="删除…", width=7, command=self.on_remove).pack(side="left", padx=2)
-        ttk.Button(bar, text="刷新", width=6, command=self.refresh).pack(side="right", padx=2)
-
-    def _build_statusbar(self) -> None:
-        bar = ttk.Frame(self.root, padding=(10, 4, 10, 8))
-        bar.pack(fill="x")
-        ttk.Label(bar, textvariable=self.status_var, anchor="w").pack(side="left")
+    def _build_status(self) -> None:
+        s = self.scale
+        bar = tk.Frame(self.root, bg=theme.PAGE_BG)
+        bar.pack(fill="x", padx=int(20 * s), pady=(0, int(10 * s)))
+        tk.Label(
+            bar, textvariable=self.status_var, bg=theme.PAGE_BG, fg=theme.MUTED,
+            font=theme.font(9), anchor="w",
+        ).pack(side="left")
+        self.path_label = tk.Label(
+            bar, text="", bg=theme.PAGE_BG, fg=theme.FAINT, font=theme.font(9), anchor="e"
+        )
+        self.path_label.pack(side="right")
 
     # ------------------------------------------------------------ 数据
 
@@ -225,7 +293,6 @@ class JotApp:
         return Session.open(home=self.home, clock=self.clock)
 
     def refresh(self) -> None:
-        """重新读一遍数据并重画表格。"""
         try:
             with self._open() as session:
                 settled = session.settle_due()
@@ -237,60 +304,41 @@ class JotApp:
                 )
                 stats_on = session.stats_enabled
                 now = session.now()
+                home = session.store.home
         except Exception as exc:  # noqa: BLE001 - 界面上不该因为读盘失败而崩
             messagebox.showerror(APP_TITLE, f"读取数据失败：{exc}")
             return
 
-        self.stats_var.set(stats_on)
-        self.tree.delete(*self.tree.get_children())
-        for row in rows:
-            task = row.task
-            ddl = fmt.fmt_dt(task.ddl)
-            if row.ddl_overdue:
-                ddl += " !"
-            tags = []
-            if row.ddl_overdue:
-                tags.append("overdue")
-            if task.done_at:
-                tags.append("done")
-            self.tree.insert(
-                "",
-                "end",
-                iid=task.task_id,
-                values=(
-                    task.task_id,
-                    task.title,
-                    ddl,
-                    fmt.fmt_imp(task.imp),
-                    f"{task.est_min}m" if task.est_min else "—",
-                    row.status,
-                    str(row.breaches) if row.breaches else "",
-                    fmt.fmt_stars(row.stars, now),
-                ),
-                tags=tags,
-            )
-
-        # 统计关掉时整列隐藏，与命令行的行为一致（DESIGN 5.5）
-        shown = [c[0] for c in COLUMNS if not (c[0] == "breach" and not stats_on)]
-        self.tree["displaycolumns"] = shown
+        self.rows = rows
+        self.stats_on = stats_on
+        self.stats_chip.set_selected(stats_on)
+        self.list.set_rows(rows, now, show_breach=stats_on)
+        self.path_label.configure(text=f"数据目录 {home}")
 
         message = f"{len(rows)} 条"
         if settled:
             message += f" · 刚结算了 {len(settled)} 条到期承诺"
         self.status_var.set(message)
+        self._update_actions()
+
+    def _on_row_selected(self, task_id: str | None) -> None:
+        self._update_actions()
+
+    def _update_actions(self) -> None:
+        has_selection = self.selected_id() is not None
+        for key, btn in self.buttons.items():
+            btn.set_enabled(has_selection)
 
     def selected_id(self) -> str | None:
-        selection = self.tree.selection()
-        return selection[0] if selection else None
+        return self.list.selected
 
     def _need_selection(self) -> str | None:
         task_id = self.selected_id()
         if task_id is None:
-            messagebox.showinfo(APP_TITLE, "先在下面选一条")
+            self.status_var.set("先在列表里点一条")
         return task_id
 
     def _act(self, action: Callable[[Session], str]) -> None:
-        """跑一个动作：开会话 → 调用 service → 落盘 → 刷新 → 报告结果。"""
         try:
             with self._open() as session:
                 settled = session.settle_due()
@@ -306,6 +354,35 @@ class JotApp:
 
         self.refresh()
         self.status_var.set(message)
+
+    # ------------------------------------------------------------ 右键菜单
+
+    def _show_menu(self, task_id: str, x_root: int, y_root: int) -> None:
+        menu = tk.Menu(
+            self.root, tearoff=0, bg=theme.CARD_BG, fg=theme.TEXT,
+            activebackground=theme.ACCENT_SOFT, activeforeground=theme.ACCENT,
+            bd=0, relief="flat", font=theme.font(10),
+        )
+        menu.add_command(label="今天做完", command=lambda: self.on_star(1, task_id))
+        menu.add_command(label="这周做完", command=lambda: self.on_star(2, task_id))
+        menu.add_command(label="自定义期限…", command=lambda: self.on_star(3, task_id))
+        menu.add_separator()
+        menu.add_command(label="打钩…", command=lambda: self.on_done(task_id))
+        menu.add_command(label="取消打钩", command=lambda: self.on_undone(task_id))
+        menu.add_command(label="撤回承诺", command=lambda: self.on_unstar(task_id))
+        menu.add_separator()
+        menu.add_command(label="编辑…", command=lambda: self.on_edit(task_id))
+        menu.add_command(label="删除…", command=lambda: self.on_remove(task_id))
+        try:
+            menu.tk_popup(x_root, y_root)
+        finally:
+            menu.grab_release()
+
+    def on_filter(self, name: str) -> None:
+        self.filter_var.set(name)
+        for key, chip in self.filter_chips.items():
+            chip.set_selected(key == name)
+        self.refresh()
 
     # ------------------------------------------------------------ 动作
 
@@ -332,8 +409,8 @@ class JotApp:
         self.est_var.set("")
         self.title_entry.focus_set()
 
-    def on_star(self, level: int) -> None:
-        task_id = self._need_selection()
+    def on_star(self, level: int, task_id: str | None = None) -> None:
+        task_id = task_id or self._need_selection()
         if task_id is None:
             return
         window = None
@@ -348,9 +425,8 @@ class JotApp:
 
         def action(session: Session) -> str:
             outcome = service.star(session, task_id, level, window)
-            label = StarLevel(level).label
             text = (
-                f"「{outcome.task.title}」承诺做到：{label}"
+                f"「{outcome.task.title}」承诺：{StarLevel(level).label}"
                 f"（到期 {fmt.fmt_dt(outcome.star.expires_at)}）"
             )
             if outcome.superseded:
@@ -361,21 +437,21 @@ class JotApp:
 
         self._act(action)
 
-    def on_unstar(self) -> None:
-        task_id = self._need_selection()
+    def on_unstar(self, task_id: str | None = None) -> None:
+        task_id = task_id or self._need_selection()
         if task_id is None:
             return
         if not messagebox.askyesno(APP_TITLE, "撤回这条的所有承诺？\n（不算违约，但会计入承诺数）"):
             return
         self._act(lambda s: f"已撤回 {len(service.unstar(s, task_id))} 条承诺")
 
-    def on_done(self) -> None:
-        task_id = self._need_selection()
+    def on_done(self, task_id: str | None = None) -> None:
+        task_id = task_id or self._need_selection()
         if task_id is None:
             return
         at = simpledialog.askstring(
             APP_TITLE,
-            "完成时间（留空 = 现在；忘了打钩可填「今天上午」「12-01 20:00」）",
+            "完成时间（留空 = 现在；忘了打钩可填「今天上午」）",
             parent=self.root,
         )
         if at is None:
@@ -388,15 +464,12 @@ class JotApp:
 
         def action(session: Session) -> str:
             outcome = service.done(
-                session,
-                task_id,
-                at.strip() or None,
+                session, task_id, at.strip() or None,
                 int(spend) if spend.strip().isdigit() else None,
             )
             text = f"✓ 完成「{outcome.task.title}」"
             for change in outcome.changes:
-                star = change.star
-                tag = f"L{int(star.level)}「{star.level.label}」"
+                tag = f"L{int(change.star.level)}「{change.star.level.label}」"
                 if change.kind == "fulfilled":
                     text += f"；{tag}达成"
                 elif change.kind == "backdated":
@@ -407,8 +480,8 @@ class JotApp:
 
         self._act(action)
 
-    def on_undone(self) -> None:
-        task_id = self._need_selection()
+    def on_undone(self, task_id: str | None = None) -> None:
+        task_id = task_id or self._need_selection()
         if task_id is None:
             return
 
@@ -418,13 +491,15 @@ class JotApp:
             text = f"已取消完成「{task.title}」"
             for change in changes:
                 tag = f"L{int(change.star.level)}「{change.star.level.label}」"
-                text += f"；{tag}" + ("恢复为有效" if change.kind == "restored" else "已过窗口，改判为违约")
+                text += f"；{tag}" + (
+                    "恢复为有效" if change.kind == "restored" else "已过窗口，改判为违约"
+                )
             return text
 
         self._act(action)
 
-    def on_edit(self) -> None:
-        task_id = self._need_selection()
+    def on_edit(self, task_id: str | None = None) -> None:
+        task_id = task_id or self._need_selection()
         if task_id is None:
             return
         try:
@@ -435,7 +510,10 @@ class JotApp:
             messagebox.showerror(APP_TITLE, str(exc))
             return
 
-        dialog = EditDialog(self.root, title, fmt.fmt_dt(ddl) if ddl else "", imp, est)
+        dialog = EditDialog(
+            self.root, title, fmt.fmt_dt(ddl) if ddl else "", imp, est,
+            scale=self.scale,
+        )
         self.root.wait_window(dialog.window)
         if not dialog.result:
             return
@@ -443,19 +521,15 @@ class JotApp:
 
         def action(session: Session) -> str:
             service.edit(
-                session,
-                task_id,
-                title=new_title or None,
-                ddl=new_ddl or None,
-                imp=new_imp,
-                est=new_est,
+                session, task_id, title=new_title or None,
+                ddl=new_ddl or None, imp=new_imp, est=new_est,
             )
             return f"已保存 #{task_id}"
 
         self._act(action)
 
-    def on_remove(self) -> None:
-        task_id = self._need_selection()
+    def on_remove(self, task_id: str | None = None) -> None:
+        task_id = task_id or self._need_selection()
         if task_id is None:
             return
         try:
@@ -479,10 +553,10 @@ class JotApp:
         except service.InputError as exc:
             messagebox.showinfo(APP_TITLE, str(exc))
             return
-        TextViewer(self.root, "本周周报", text)
+        TextViewer(self.root, "本周周报", text, scale=self.scale)
 
     def on_toggle_stats(self) -> None:
-        enabled = self.stats_var.get()
+        enabled = not self.stats_on
         try:
             with self._open() as session:
                 service.set_stats(session, enabled)
@@ -490,41 +564,34 @@ class JotApp:
             messagebox.showerror(APP_TITLE, f"设置失败：{exc}")
             return
         self.refresh()
-        self.status_var.set(
-            "统计已打开" if enabled else "统计已关闭（只关展示，记账照常）"
-        )
+        self.status_var.set("统计已打开" if enabled else "统计已关闭（只关展示，记账照常）")
 
     def on_toggle_topmost(self) -> None:
-        self.root.attributes("-topmost", self.topmost_var.get())
-
-    def sort_by(self, key: str) -> None:
-        """点表头排序（只影响这一次显示，不改数据）。"""
-        if key != "id":
-            return  # 目前只按编号排序，其余交给 core 的风险排序
-        items = list(self.tree.get_children())
-        items.sort(key=lambda i: int(i) if i.isdigit() else 0)
-        for index, item in enumerate(items):
-            self.tree.move(item, "", index)
-
-    # ------------------------------------------------------------ 兼容旧入口
-
-    def run(self) -> None:
-        self.root.mainloop()
+        state = not self.topmost_var.get()
+        self.topmost_var.set(state)
+        self.topmost_chip.set_selected(state)
+        self.root.attributes("-topmost", state)
+        self.status_var.set("窗口已置顶" if state else "取消置顶")
 
 
 class EditDialog:
     """编辑一条：标题 / ddl / 重要 / 预估。"""
 
-    def __init__(self, parent, title: str, ddl: str, imp: int, est: int | None) -> None:
+    def __init__(self, parent, title: str, ddl: str, imp: int, est: int | None,
+                 scale: float = 1.0) -> None:
         self.result: tuple[str, str, int, int | None] | None = None
+        s = scale
         self.window = tk.Toplevel(parent)
         self.window.title("编辑")
+        self.window.configure(bg=theme.PAGE_BG)
         self.window.transient(parent)
         self.window.grab_set()
         self.window.resizable(False, False)
 
-        frame = ttk.Frame(self.window, padding=14)
-        frame.pack(fill="both", expand=True)
+        card = Card(self.window, scale=s, pad=int(12 * s))
+        card.pack(fill="both", expand=True, padx=int(8 * s), pady=int(8 * s))
+        frame = card.body
+        frame.configure(bg=theme.CARD_BG)
 
         self.title_var = tk.StringVar(value=title)
         self.ddl_var = tk.StringVar(value=ddl)
@@ -532,19 +599,29 @@ class EditDialog:
         self.est_var = tk.StringVar(value=str(est) if est else "")
 
         rows = [
-            ("标题", ttk.Entry(frame, textvariable=self.title_var, width=34)),
-            ("ddl", ttk.Combobox(frame, textvariable=self.ddl_var, values=COMMON_DEADLINES, width=32)),
-            ("重要", ttk.Combobox(frame, textvariable=self.imp_var, values=IMPORTANCE, width=6, state="readonly")),
-            ("预估分钟", ttk.Entry(frame, textvariable=self.est_var, width=8)),
+            ("标题", tk.Entry(frame, textvariable=self.title_var, width=32, relief="flat",
+                             bg="#F4F5F9", fg=theme.TEXT, font=theme.font(10))),
+            ("ddl", ttk.Combobox(frame, textvariable=self.ddl_var,
+                                 values=COMMON_DEADLINES, width=28)),
+            ("重要", ttk.Combobox(frame, textvariable=self.imp_var, values=IMPORTANCE,
+                                 width=4, state="readonly")),
+            ("预估分钟", tk.Entry(frame, textvariable=self.est_var, width=8, relief="flat",
+                                bg="#F4F5F9", fg=theme.TEXT, font=theme.font(10))),
         ]
-        for index, (label, widget) in enumerate(rows):
-            ttk.Label(frame, text=label).grid(row=index, column=0, sticky="w", pady=4)
-            widget.grid(row=index, column=1, sticky="w", pady=4)
+        for index, (text, widget) in enumerate(rows):
+            tk.Label(
+                frame, text=text, bg=theme.CARD_BG, fg=theme.MUTED, font=theme.font(9)
+            ).grid(row=index, column=0, sticky="w", pady=int(5 * s), padx=(0, int(8 * s)))
+            widget.grid(row=index, column=1, sticky="ew", pady=int(5 * s), ipady=int(3 * s))
 
-        buttons = ttk.Frame(frame)
-        buttons.grid(row=len(rows), column=0, columnspan=2, pady=(12, 0), sticky="e")
-        ttk.Button(buttons, text="取消", command=self.window.destroy).pack(side="right")
-        ttk.Button(buttons, text="保存", command=self._save).pack(side="right", padx=(0, 6))
+        buttons = tk.Frame(frame, bg=theme.CARD_BG)
+        buttons.grid(row=len(rows), column=0, columnspan=2, pady=(int(10 * s), 0), sticky="e")
+        RoundButton(buttons, "取消", self.window.destroy, kind="secondary",
+                    scale=s, height=30, bg=theme.CARD_BG).pack(side="right")
+        RoundButton(buttons, "保存", self._save, kind="primary",
+                    scale=s, height=30, bg=theme.CARD_BG).pack(
+            side="right", padx=(0, int(6 * s))
+        )
 
         self.window.bind("<Return>", lambda _e: self._save())
         self.window.bind("<Escape>", lambda _e: self.window.destroy())
@@ -563,16 +640,24 @@ class EditDialog:
 class TextViewer:
     """只读文本窗口（周报用）。"""
 
-    def __init__(self, parent, title: str, text: str) -> None:
+    def __init__(self, parent, title: str, text: str, scale: float = 1.0) -> None:
+        s = scale
         self.window = tk.Toplevel(parent)
         self.window.title(title)
-        self.window.geometry("560x560")
+        self.window.geometry(f"{int(560 * s)}x{int(560 * s)}")
+        self.window.configure(bg=theme.PAGE_BG)
         self.window.transient(parent)
 
-        frame = ttk.Frame(self.window, padding=10)
-        frame.pack(fill="both", expand=True)
+        card = Card(self.window, scale=s, pad=int(14 * s))
+        card.pack(fill="both", expand=True, padx=int(8 * s), pady=int(8 * s))
+        frame = card.body
+        frame.configure(bg=theme.CARD_BG)
 
-        body = tk.Text(frame, wrap="word", font=("Consolas", 10), height=30)
+        body = tk.Text(
+            frame, wrap="word", font=theme.font(9, family=theme.FAMILY),
+            bg=theme.CARD_BG, fg=theme.TEXT, relief="flat",
+            insertbackground=theme.TEXT, padx=int(6 * s), pady=int(4 * s),
+        )
         scroll = ttk.Scrollbar(frame, orient="vertical", command=body.yview)
         body.configure(yscrollcommand=scroll.set)
         body.pack(side="left", fill="both", expand=True)
@@ -580,14 +665,12 @@ class TextViewer:
         body.insert("1.0", text)
         body.configure(state="disabled")
 
-        ttk.Button(frame, text="关闭", command=self.window.destroy).pack(side="bottom", anchor="e", pady=(8, 0))
-
 
 def _enable_dpi_awareness() -> None:
     """告诉 Windows 这个程序自己处理高 DPI。
 
     不声明的话，150% 缩放的屏幕上系统会把窗口按比例拉伸，字会发虚、
-    布局还会被屏幕边缘裁掉——第一版就踩了这个坑。
+    布局还会被屏幕边缘裁掉。
     """
     try:
         import ctypes

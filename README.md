@@ -210,7 +210,7 @@ $ jot star 1 --level 1
 python -m unittest discover -s tests -t tests
 ```
 
-当前 **122 条**，全部通过（Python 3.12 与 3.14 各跑过一遍）：
+当前 **133 条**，全部通过（Python 3.12 与 3.14 各跑过一遍）：
 
 | 测试文件 | 覆盖什么 | 条数 |
 |---|---|---|
@@ -220,6 +220,7 @@ python -m unittest discover -s tests -t tests
 | `test_store.py` | 事件重放、seq 连续、失败命令不落盘、坏数据行报行号、快照 + 增量重放 | 6 |
 | `test_stats.py` | 三种分桶规则、达成率、ddl 口径、估时偏差中位数、按任务数违约 | 20 |
 | `test_cli.py` | 命令端到端行为、补记改判、删除保护、周报数字、统计开关 | 52 |
+| `test_gui.py` | 窗口能建、点行能选中、每行「⋯」与右键接线、统计开关隐藏列、界面与命令行共用数据 | 11 |
 
 ### 手工核对表（验收判据 A9）
 

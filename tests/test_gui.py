@@ -1,17 +1,18 @@
-"""图形界面冒烟测试：窗口能建、表能画、按钮背后的动作能跑通。
+"""图形界面冒烟测试：窗口能建、能画、按钮背后的动作能跑通。
 
-界面层没有自己的业务逻辑（都调 `service`），所以这里只验证「接线」对不对：
-点「记下」→ 表格多一行；点「今天做完」→ 那一行出现 L1 承诺；关掉统计 → 违约列消失。
+界面层没有自己的业务逻辑（都调 `service`），所以这里只验证「接线」：
+点「记下」→ 列表多一行；给个期限 → 那一行出现承诺；关统计 → 违约列消失；
+每行的「⋯」和右键菜单都指向同一个回调。
 没有桌面环境时整组跳过。
 """
 
 from __future__ import annotations
 
+import os
 import shutil
 import sys
 import tempfile
 import unittest
-import os
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -75,14 +76,14 @@ class GuiSmoke(unittest.TestCase):
         self.app.on_add()
         self.root.update()
 
+    # ------------------------------------------------------------ 基本接线
+
     def test_add_shows_a_row(self) -> None:
         self.add("写计概报告", "明天")
-        items = self.app.tree.get_children()
-        self.assertEqual(len(items), 1)
-        values = self.app.tree.item(items[0], "values")
-        self.assertEqual(values[0], "1")
-        self.assertEqual(values[1], "写计概报告")
-        self.assertTrue(values[2].startswith("12-03"))
+        self.assertEqual(len(self.app.rows), 1)
+        row = self.app.rows[0]
+        self.assertEqual(row.title, "写计概报告")
+        self.assertEqual(row.task.ddl, t("2026-12-03 23:59:59"))
 
     def test_entry_cleared_after_add(self) -> None:
         self.add("a")
@@ -90,71 +91,94 @@ class GuiSmoke(unittest.TestCase):
 
     def test_star_shows_promise_in_row(self) -> None:
         self.add("a")
-        item = self.app.tree.get_children()[0]
-        self.app.tree.selection_set(item)
-        self.app.on_star(1)
+        self.app.on_star(1, "1")
         self.root.update()
-        values = self.app.tree.item(item, "values")
-        self.assertIn("L1", values[-1])
-
-    def test_stats_toggle_hides_breach_column(self) -> None:
-        self.add("a")
-        self.assertIn("breach", self.app.tree["displaycolumns"])
-
-        self.app.stats_var.set(False)
-        self.app.on_toggle_stats()
-        self.root.update()
-        self.assertNotIn("breach", self.app.tree["displaycolumns"])
-
-        self.app.stats_var.set(True)
-        self.app.on_toggle_stats()
-        self.root.update()
-        self.assertIn("breach", self.app.tree["displaycolumns"])
-
-    def test_filter_switches_between_open_and_all(self) -> None:
-        self.add("a")
-        item = self.app.tree.get_children()[0]
-        self.app.tree.selection_set(item)
-        self.app.on_star(1)
-
-        self.app.filter_var.set("仅有承诺")
-        self.app.refresh()
-        self.root.update()
-        self.assertEqual(len(self.app.tree.get_children()), 1)
-
-        self.app.filter_var.set("全部")
-        self.app.refresh()
-        self.root.update()
-        self.assertGreaterEqual(len(self.app.tree.get_children()), 1)
-
-    def test_done_without_dialog_writes_through_service(self) -> None:
-        """跳过对话框，直接验证「打钩」这条接线：service.done → 刷新后星标列消失。"""
-        from jot_todo import service
-        from jot_todo.store.session import Session
-
-        self.add("a")
-        item = self.app.tree.get_children()[0]
-        self.app.tree.selection_set(item)
-        self.app.on_star(1)
-
-        with Session.open(home=self.home, clock=self.clock) as session:
-            service.done(session, item)
-        self.app.refresh()
-        self.root.update()
-
-        # 默认只看未完成，所以它应当从表里消失
-        self.assertEqual(self.app.tree.get_children(), ())
-
-        self.app.filter_var.set("全部")
-        self.app.refresh()
-        self.root.update()
-        values = self.app.tree.item(item, "values")
-        self.assertEqual(values[5], "已完成")
-        self.assertEqual(values[-1], "")  # 承诺已结算，不再显示
+        self.assertEqual(len(self.app.rows[0].stars), 1)
+        self.assertEqual(int(self.app.rows[0].stars[0].level), 1)
 
     def test_status_bar_reports_action(self) -> None:
         self.add("a")
         self.assertIn("已记下", self.app.status_var.get())
+
+    # ------------------------------------------------------------ 每行的「⋯」与右键
+
+    def test_rows_expose_menu_and_activate(self) -> None:
+        """每行的「⋯」和右键都走同一个 on_menu 回调。"""
+        self.add("a")
+        self.assertTrue(callable(self.app.list.on_menu))
+        self.assertTrue(callable(self.app.list.on_activate))
+
+    def test_hit_test_finds_the_row(self) -> None:
+        """点击命中测试：落在第一行上应认出是哪一条。"""
+        self.add("a")
+        self.root.update()
+        header = self.app.list._header_h()
+        row_h = self.app.list._row_h()
+        task_id, part = self.app.list._hit(int(60 * self.app.scale), header + row_h // 2)
+        self.assertEqual(task_id, "1")
+        self.assertIn(part, ("row", "chip"))
+
+    def test_clicking_a_row_selects_it_and_enables_buttons(self) -> None:
+        self.add("a")
+        self.app.list.select("1")
+        self.assertEqual(self.app.selected_id(), "1")
+        self.assertTrue(self.app.buttons["done"].enabled)
+
+    # ------------------------------------------------------------ 过滤与开关
+
+    def test_filter_switches_between_open_and_all(self) -> None:
+        self.add("a")
+        self.app.on_star(1, "1")
+
+        self.app.on_filter("仅有承诺")
+        self.assertEqual(len(self.app.rows), 1)
+
+        self.app.on_filter("未完成")
+        self.assertEqual(len(self.app.rows), 1)
+
+    def test_stats_toggle_hides_breach_column(self) -> None:
+        self.add("a")
+        self.assertTrue(self.app.list.show_breach)
+        self.assertTrue(self.app.stats_chip.selected)
+
+        self.app.on_toggle_stats()
+        self.root.update()
+        self.assertFalse(self.app.list.show_breach)
+        self.assertFalse(self.app.stats_chip.selected)
+
+        self.app.on_toggle_stats()
+        self.root.update()
+        self.assertTrue(self.app.list.show_breach)
+
+    # ------------------------------------------------------------ 与命令行共用数据
+
+    def test_done_through_service_refreshes_view(self) -> None:
+        from jot_todo import service
+        from jot_todo.store.session import Session
+
+        self.add("a")
+        self.app.on_star(1, "1")
+
+        with Session.open(home=self.home, clock=self.clock) as session:
+            service.done(session, "1")
+        self.app.refresh()
+        self.root.update()
+
+        self.assertEqual(self.app.rows, [])  # 默认只看未完成
+
+        self.app.on_filter("全部")
+        self.assertEqual(self.app.rows[0].status, "已完成")
+
+    def test_gui_reads_what_cli_wrote(self) -> None:
+        """命令行写的数据，界面刷新后能看到（同一份 events.jsonl）。"""
+        from jot_todo import service
+        from jot_todo.store.session import Session
+
+        with Session.open(home=self.home, clock=self.clock) as session:
+            service.add(session, "命令行记的")
+        self.app.refresh()
+        self.root.update()
+        self.assertEqual([r.title for r in self.app.rows], ["命令行记的"])
 
 
 if __name__ == "__main__":

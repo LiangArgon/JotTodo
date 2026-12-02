@@ -417,13 +417,14 @@ python examples\demo_step4.py
 | 窗口里的 | 等于命令 |
 |---|---|
 | 顶部输入框 + ddl + 重要 + 预估 → **记下** | `jot add "内容" --ddl 今天下午 --imp 4 --est 90` |
-| 选中一行 → **今天** / **这周** / **自定义…** | `jot star <id> --level 1 / 2 / 3` |
-| **打钩** / **取消打钩** | `jot done <id>` / `jot undone <id>` |
-| **撤回承诺** | `jot unstar <id>` |
-| **编辑…** / **删除…** | `jot edit <id> ...` / `jot rm <id>` |
+| 选中一行 → **今天** / **这周** / **自定义** | `jot star <id> --level 1 / 2 / 3` |
+| **打钩** / **取消** | `jot done <id>` / `jot undone <id>` |
+| **撤回** | `jot unstar <id>` |
+| **编辑** / **删除** | `jot edit <id> ...` / `jot rm <id>` |
 | **周报** | `jot report --week` |
 | **统计** 复选框 | `jot config --stats on/off` |
 | **窗口置顶** | 让窗口一直浮在最前面，边写作业边看 |
+| 每行右侧的 **⋯** / **右键点这一行** | 弹出同一张菜单：今天做完、这周做完、自定义期限、打钩、取消打钩、撤回承诺、编辑、删除 |
 | **显示**：未完成 / 仅有承诺 / 全部 | `jot list` / `--star` / `--all` |
 
 ### 几个小便利
