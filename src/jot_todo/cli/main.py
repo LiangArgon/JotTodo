@@ -18,7 +18,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
-from ..core import parse
+from ..core import parse, stats
 from ..core.model import StarLevel, StarResult, is_breach
 from ..core.state import (
     STAR_ADD,
@@ -32,6 +32,7 @@ from ..core.state import (
 )
 from ..store.session import Session
 from . import format as fmt
+from .report import render as render_report
 
 PROG = "jot"
 
@@ -120,28 +121,31 @@ def cmd_list(session: Session, args: argparse.Namespace) -> int:
     if args.star:
         tasks = [t for t in tasks if session.state.stars.active_for_task(t.task_id, now)]
 
+    breach_counts = stats.task_breach_counts(session.state) if session.stats_enabled else {}
+
     if args.json:
         payload = []
         for task in tasks:
             active = session.state.stars.active_for_task(task.task_id, now)
-            payload.append(
-                {
-                    "id": task.task_id,
-                    "title": task.title,
-                    "best_before": task.ddl.isoformat() if task.ddl else None,
-                    "importance": task.imp,
-                    "estimate_minutes": task.est_min,
-                    "done_at": task.done_at.isoformat() if task.done_at else None,
-                    "stars": [
-                        {
-                            "level": int(s.level),
-                            "expires_at": s.expires_at.isoformat(),
-                            "remaining_seconds": int((s.expires_at - now).total_seconds()),
-                        }
-                        for s in active
-                    ],
-                }
-            )
+            item: dict[str, Any] = {
+                "id": task.task_id,
+                "title": task.title,
+                "best_before": task.ddl.isoformat() if task.ddl else None,
+                "importance": task.imp,
+                "estimate_minutes": task.est_min,
+                "done_at": task.done_at.isoformat() if task.done_at else None,
+                "stars": [
+                    {
+                        "level": int(s.level),
+                        "expires_at": s.expires_at.isoformat(),
+                        "remaining_seconds": int((s.expires_at - now).total_seconds()),
+                    }
+                    for s in active
+                ],
+            }
+            if session.stats_enabled:
+                item["breaches"] = breach_counts.get(task.task_id, 0)
+            payload.append(item)
         print(json.dumps(payload, ensure_ascii=False, indent=1))
         return 0
 
@@ -157,18 +161,25 @@ def cmd_list(session: Session, args: argparse.Namespace) -> int:
         if task.ddl and task.done_at is None and task.ddl <= now:
             ddl += " !"
         status = "已完成" if task.done_at else ("已删除" if task.deleted else "未完成")
-        rows.append(
-            [
-                task.task_id,
-                task.title,
-                ddl,
-                fmt.fmt_imp(task.imp),
-                f"{task.est_min}m" if task.est_min else "—",
-                status,
-                fmt.fmt_stars(active, now),
-            ]
-        )
-    print(fmt.table(["ID", "标题", "ddl", "重要", "预估", "状态", "星标"], rows))
+        row = [
+            task.task_id,
+            task.title,
+            ddl,
+            fmt.fmt_imp(task.imp),
+            f"{task.est_min}m" if task.est_min else "—",
+            status,
+        ]
+        if session.stats_enabled:  # 统计关掉时不显示违约（DESIGN 5.5）
+            count = breach_counts.get(task.task_id, 0)
+            row.append(str(count) if count else "")
+        row.append(fmt.fmt_stars(active, now))
+        rows.append(row)
+
+    headers = ["ID", "标题", "ddl", "重要", "预估", "状态"]
+    if session.stats_enabled:
+        headers.append("违约")
+    headers.append("星标")
+    print(fmt.table(headers, rows))
     return 0
 
 
@@ -458,6 +469,61 @@ def cmd_rm(session: Session, args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_report(session: Session, args: argparse.Namespace) -> int:
+    if not session.stats_enabled:
+        print(
+            f"错误：统计已关闭。要恢复：{PROG} config --stats on",
+            file=sys.stderr,
+        )
+        return 2  # DESIGN 6.1：被开关拒绝的退出码
+
+    now = session.now()
+    month = getattr(args, "month", None)
+    if month is not None:
+        try:
+            bucket = stats.month_bounds(now, month or None)
+        except ValueError as exc:
+            raise UserError(str(exc)) from None
+        kind = "month"
+        title = f"{bucket[0].year} 年 {bucket[0].month} 月"
+    else:
+        bucket = stats.week_bounds(now)
+        kind = "week"
+        title = stats.iso_week_label(bucket[0])
+
+    report = stats.build_report(session.state, bucket, title, now)
+
+    if getattr(args, "json", False):
+        print(json.dumps(report.to_dict(), ensure_ascii=False, indent=1))
+        return 0
+
+    text = render_report(report, kind)
+    out = getattr(args, "out", None)
+    if out:
+        Path(out).write_text(text + "\n", encoding="utf-8")
+        print(f"报告已写入 {out}")
+    else:
+        print(text)
+    return 0
+
+
+def cmd_config(session: Session, args: argparse.Namespace) -> int:
+    choice = getattr(args, "stats", None)
+    if choice is None:
+        print(f"统计展示：{'开' if session.stats_enabled else '关'}")
+        print(f"数据目录：{session.store.home}")
+        print(f"  打开统计：{PROG} config --stats on")
+        print(f"  关闭统计：{PROG} config --stats off")
+        return 0
+
+    enabled = choice == "on"
+    session.set_config(stats_enabled=enabled)
+    print(f"统计展示已{'打开' if enabled else '关闭'}。")
+    if not enabled:
+        print("  注意：关的是展示，不是记账——结算事件照常写进日志，重新打开后历史还在。")
+    return 0
+
+
 HANDLERS: dict[str, Callable[[Session, argparse.Namespace], int]] = {
     "add": cmd_add,
     "list": cmd_list,
@@ -468,6 +534,8 @@ HANDLERS: dict[str, Callable[[Session, argparse.Namespace], int]] = {
     "undone": cmd_undone,
     "edit": cmd_edit,
     "rm": cmd_rm,
+    "report": cmd_report,
+    "config": cmd_config,
 }
 
 
@@ -525,6 +593,22 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("id")
     p.add_argument("--yes", action="store_true", help="跳过确认，直接删")
 
+    p = sub.add_parser("report", help="周报 / 月报")
+    group = p.add_mutually_exclusive_group()
+    group.add_argument("--week", action="store_true", help="本周（默认）")
+    group.add_argument(
+        "--month",
+        nargs="?",
+        const="",
+        metavar="YYYY-MM",
+        help="某个月；不带参数表示本月",
+    )
+    p.add_argument("--out", metavar="文件", help="把报告写到文件")
+    p.add_argument("--json", action="store_true", help="机器可读输出")
+
+    p = sub.add_parser("config", help="看 / 改设置")
+    p.add_argument("--stats", choices=("on", "off"), help="统计展示开关")
+
     return parser
 
 
@@ -545,7 +629,7 @@ def main(argv: list[str] | None = None, clock: Any = None) -> int:
             home=Path(args.data_dir) if args.data_dir else None, clock=clock
         ) as session:
             settled = session.settle_due()
-            if settled:
+            if settled and session.stats_enabled:
                 breaches = sum(1 for star in settled if is_breach(star))
                 line = f"（已结算 {len(settled)} 条到期星标，违约 +{breaches}）"
                 print(line, file=sys.stderr if wants_json else sys.stdout)

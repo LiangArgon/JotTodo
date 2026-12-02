@@ -34,6 +34,7 @@ class EventStore:
         self.home = Path(home)
         self.events_path = self.home / "events.jsonl"
         self.snapshot_path = self.home / "snapshot.json"
+        self.config_path = self.home / "config.json"
 
     # ---------- 读 ----------
 
@@ -99,6 +100,25 @@ class EventStore:
         except (json.JSONDecodeError, KeyError):
             return 0
 
+    # ---------- 配置 ----------
+
+    def load_config(self) -> dict[str, Any]:
+        """配置是「设置」不是「数据」，所以单独放 config.json，不进事件日志。"""
+        defaults: dict[str, Any] = {"stats_enabled": True}
+        if not self.config_path.exists():
+            return defaults
+        try:
+            stored = json.loads(self.config_path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            return defaults
+        return {**defaults, **stored}
+
+    def save_config(self, config: dict[str, Any]) -> None:
+        self.home.mkdir(parents=True, exist_ok=True)
+        tmp = self.config_path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(config, ensure_ascii=False, indent=1), encoding="utf-8")
+        tmp.replace(self.config_path)
+
 
 class Session:
     """一次命令执行的上下文。
@@ -117,6 +137,7 @@ class Session:
         self.store = store
         self.clock = clock
         self.state, self._last_seq = store.load()
+        self.config = store.load_config()
         self._buffer: list[dict[str, Any]] = []
         #: 本命令启动时结算掉的那些星标，供输出摘要使用
         self.settled: list[Star] = []
@@ -126,6 +147,15 @@ class Session:
         from ..core.clock import SystemClock
 
         return cls(EventStore(home or data_dir()), clock or SystemClock())
+
+    @property
+    def stats_enabled(self) -> bool:
+        """统计展示开关（DESIGN 5.5）。关的是展示，不是记账。"""
+        return bool(self.config.get("stats_enabled", True))
+
+    def set_config(self, **changes: Any) -> None:
+        self.config.update(changes)
+        self.store.save_config(self.config)
 
     # ---------- 上下文管理 ----------
 

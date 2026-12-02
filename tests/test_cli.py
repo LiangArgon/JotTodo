@@ -395,5 +395,116 @@ class StepThreeCommands(CliCase):
         self.assertEqual([row["title"] for row in payload], ["留下"])
 
 
+class StepFourReport(CliCase):
+    """第 4 步：周报、月报、统计开关。"""
+
+    def build_scene(self) -> None:
+        """一周内：1 完成 + 1 违约 + 1 撤回 + 1 改期（外加 1 条仍有效）。"""
+        self.ok("add", "完成的")
+        self.ok("add", "违约的")
+        self.ok("add", "撤回的")
+        self.ok("add", "改期的")
+
+        self.ok("star", "1", "--level", "2")
+        self.ok("done", "1")                                   # 完成
+
+        self.ok("star", "2", "--level", "3", "--window", "2h")  # 11:00 到期
+        self.ok("star", "3", "--level", "2")
+        self.ok("unstar", "3")                                  # 撤回
+        self.ok("star", "4", "--level", "2")
+        self.ok("star", "4", "--level", "2")                    # 改期
+
+        self.clock.set(t("2026-12-02 13:00"))
+        self.ok("list")  # 触发结算 → 「违约的」变成 missed
+
+    def test_week_report_numbers(self) -> None:
+        self.build_scene()
+        out = self.ok("report", "--week")
+        self.assertIn("承诺数", out)
+        self.assertIn("3 条", out)      # 完成 1 + 违约 1 + 撤回 1
+        self.assertIn("33.3%", out)     # 1/3
+        self.assertIn("改期 | 1 次", out)
+
+    def test_report_defaults_to_this_week(self) -> None:
+        self.build_scene()
+        self.assertEqual(self.ok("report"), self.ok("report", "--week"))
+
+    def test_report_json(self) -> None:
+        self.build_scene()
+        payload = json.loads(self.ok("report", "--week", "--json"))
+        self.assertEqual(payload["commitments"], 3)
+        self.assertEqual(payload["fulfilled"], 1)
+        self.assertEqual(payload["missed"], 1)
+        self.assertEqual(payload["cancelled"], 1)
+        self.assertEqual(payload["superseded"], 1)
+
+    def test_report_month(self) -> None:
+        self.build_scene()
+        out = self.ok("report", "--month", "2026-12")
+        self.assertIn("2026 年 12 月", out)
+        payload = json.loads(self.ok("report", "--month", "2026-12", "--json"))
+        self.assertEqual(payload["commitments"], 3)
+
+    def test_report_other_month_is_empty(self) -> None:
+        self.build_scene()
+        out = self.ok("report", "--month", "2026-11")
+        self.assertIn("这一期没有记录", out)
+
+    def test_report_bad_month(self) -> None:
+        self.assertIn("月份", self.fails("report", "--month", "2026/12"))
+
+    def test_report_out_file(self) -> None:
+        self.build_scene()
+        target = self.home / "report.md"
+        out = self.ok("report", "--week", "--out", str(target))
+        self.assertIn("报告已写入", out)
+        self.assertIn("承诺数", target.read_text(encoding="utf-8"))
+
+    def test_empty_week_message(self) -> None:
+        self.assertIn("这一期没有记录", self.ok("report", "--week"))
+
+
+class StatsSwitch(CliCase):
+    """统计开关：关的是展示，不是记账（DESIGN 5.5）。"""
+
+    def test_config_shows_on_by_default(self) -> None:
+        self.assertIn("统计展示：开", self.ok("config"))
+
+    def test_stats_off_blocks_report(self) -> None:
+        self.ok("config", "--stats", "off")
+        code, _, err = self.jot("report", "--week")
+        self.assertEqual(code, 2)
+        self.assertIn("统计已关闭", err)
+
+    def test_stats_off_hides_breach_column(self) -> None:
+        self.ok("add", "a")
+        self.assertIn("违约", self.ok("list"))
+
+        self.ok("config", "--stats", "off")
+        self.assertNotIn("违约", self.ok("list"))
+
+        self.ok("config", "--stats", "on")
+        self.assertIn("违约", self.ok("list"))
+
+    def test_stats_off_still_records_settlement(self) -> None:
+        """关掉统计后，到期仍然要结算并写日志，否则状态机会卡住。"""
+        self.ok("add", "a")
+        self.ok("star", "1", "--level", "3", "--window", "2h")
+        self.ok("config", "--stats", "off")
+        self.clock.set(t("2026-12-02 13:00"))
+
+        code, out, _ = self.jot("list")
+        self.assertEqual(code, 0)
+        self.assertNotIn("已结算", out)  # 摘要不显示
+
+        self.ok("config", "--stats", "on")
+        detail = self.detail("1")
+        self.assertEqual(detail["stars"][0]["result"], "missed")
+
+    def test_config_persists_across_commands(self) -> None:
+        self.ok("config", "--stats", "off")
+        self.assertIn("统计展示：关", self.ok("config"))
+
+
 if __name__ == "__main__":
     unittest.main()

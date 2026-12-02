@@ -29,6 +29,7 @@
 | v0.5 | 第 2 步实现：取消 `star_overwrite` 事件（同级改期统一由 `star_settle(superseded)` 表达）；任务 id 改为整数 | 实现修订 |
 | v0.6 | 第 3 步实现：完整词条表、`done --at` 补记、`edit`、`rm`；词条解析新增 `forward` 方向参数（补记不顺延） | 实现修订 |
 | v0.7 | **删除任务不再计违约**（结算为 `cancelled`，与手动取消同类）；违约只剩「到期没做完」一种；`rm` 确认接受 `1/0` | 用户要求 |
+| v0.8 | 第 4 步实现：`report` 周报/月报、`config --stats`、`list` 新增违约列；补充 ddl 分桶口径（按 ddl 所在桶） | 实现修订 |
 
 ---
 
@@ -334,6 +335,12 @@ ddl 违约 = (done_at > ddl) 或 (now > ddl 且该任务仍未完成)
 估时偏差 仅统计提供了 --spend 的样本：dev = spend_min - est_min，报告给中位数与样本数
 ```
 
+**ddl 的口径**（补充分桶规则，v0.8 明确）：
+
+- 参与统计的是 **ddl 落在本期内的任务**；
+- 按时：`done_at <= ddl`；超期：`done_at > ddl`，或尚未完成且 `now > ddl`；
+- 已删除的任务不计入 ddl 统计（它们已经不算数了）。
+
 ### 5.3 防耍赖设计（本项目的创新点，也是口径的一部分）
 
 四条互相独立的规则，缺一条就能被绕过：
@@ -398,7 +405,8 @@ jot config [--stats on|off]
 | `edit` `rm`（默认先问一次，`--yes` 跳过） | ✅ 第 3 步 |
 | `done --at` 补记、`--spend` 实际用时 | ✅ 第 3 步 |
 | 完整词条表（本周X / 下周X / 时段词 / N 天后 / 12-25） | ✅ 第 3 步 |
-| `report` `config` | 第 4 步 |
+| `report --week` / `--month` / `--out` / `--json` | ✅ 第 4 步 |
+| `config --stats on/off` | ✅ 第 4 步 |
 
 ### 6.1 输出与退出码约定
 
@@ -418,14 +426,14 @@ JotTodo/
 │   │   ├── clock.py       时间源
 │   │   ├── parse.py       ddl / window / at 词条解析（含时段词）
 │   │   ├── settle.py      结算（最小堆）
-│   │   ├── events.py      事件 schema 与重放
-│   │   └── stats.py       聚合与分桶
-│   ├── store/       # events.jsonl + snapshot.json + config.json
-│   ├── cli/         # argparse 与输出格式化
+│   │   ├── state.py       事件 schema 与重放
+│   │   └── stats.py       分桶聚合（周报 / 月报的算数部分）
+│   ├── store/       # session.py：events.jsonl + snapshot.json + config.json
+│   ├── cli/         # main.py 命令分发、format.py 表格、report.py 报告排版
 │   └── __main__.py
-├── tests/           # 只测 core，固定 now
-├── examples/        # 示例输入与期望输出
-├── docs/            # 本文件、KNOWN_ISSUES.md、截图
+├── tests/           # 只测 core 为主，外加命令行的端到端用例
+├── examples/        # 演示脚本与真实会话记录
+├── docs/            # 本文件、USAGE.md、KNOWN_ISSUES.md、截图
 ├── README.md
 ├── LICENSE
 ├── pyproject.toml
@@ -446,7 +454,7 @@ JotTodo/
 | 最小堆（优先队列） | 到期结算只处理到期项 O(k log n)，对比全表 O(n)；堆中残留惰性丢弃 | `core/settle.py` `StarBook.settle()` |
 | 事件溯源（追加日志 + 重放） | 撤销、改判、状态可审计；`settle` 多次写入取最后一条 | `core/state.py` `State.apply()`、`store/session.py` |
 | 半开区间的边界判定 | `set_at <= now < expires_at`，正好到点即失效 | `core/model.py` `is_active()` |
-| 分桶聚合与**最终状态去重** | 周报按 ISO 周、月报按自然月；同一星标多条 settle 取最新 | 【待填（第 4 步）】 |
+| 分桶聚合与**最终状态去重** | 周报按 ISO 周、月报按自然月；同一星标多条 settle 取最新 | `core/stats.py` `build_report()` |
 | 排序与比较键 | 列表按「剩余时间 ÷ 预估用时」排序，优先列出风险高的 | `cli/main.py` `sort_key()` |
 | 规则表驱动的字符串解析 | 日期词 × 时段词组合解析 | 【待填（第 3 步）】 |
 | 分层与依赖单向 | `core/` 不触碰 I/O，时间经 `Clock` 注入，测试可拨表 | `core/clock.py` `FixedClock` |
