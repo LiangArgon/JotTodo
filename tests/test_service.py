@@ -92,7 +92,7 @@ class Phrases(unittest.TestCase):
             "反复与坚持之后，柔水终成刻刀",
             "添加[星标]，一键规划！",
             "加油，DDL战神",
-            "让日程有序，让生活留白",
+            "让计划简单，让生活从容",
         ):
             self.assertIn(line, service.DEFAULT_PHRASES)
 
