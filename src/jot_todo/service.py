@@ -437,7 +437,15 @@ DEFAULT_PHRASES = [
     "一件一件，总会做完",
     "集中力量，逐个击破",
     "期待勾选的瞬间",
+    "今日事，今日毕！",
+    "反复与坚持之后，柔水终成刻刀",
+    "添加[星标]，一键规划！",
+    "加油，DDL战神",
+    "让日程有序，让生活留白",
 ]
+
+#: 默认语录版本号：调高后，老数据目录会补一次新默认句
+PHRASE_SEED_VERSION = 2
 
 _PHRASES_HEADER = """# 顶部这句话就从这里取，一行一条，# 开头的行会被忽略。
 # 想自己加词条，直接在下面添一行、保存、再打开程序即可。
@@ -501,7 +509,24 @@ def phrases(session: Session) -> list[str]:
         if line in DEFAULT_PHRASES or not _looks_like_task_phrase(line)
     ]
     kept = [line for line in kept if line not in LEGACY_DEFAULTS]
-    return kept or list(DEFAULT_PHRASES)
+    if not kept:
+        kept = list(DEFAULT_PHRASES)
+
+    # 升级补词：新版本加的默认句，给老数据目录补一次
+    seeded = int(session.config.get("phrase_seed", 1) or 1)
+    from_defaults = any(t in DEFAULT_PHRASES or t in LEGACY_DEFAULTS for t in picked)
+    if seeded < PHRASE_SEED_VERSION and from_defaults:
+        missing = [text for text in DEFAULT_PHRASES if text not in kept]
+        if missing:
+            kept.extend(missing)
+            try:
+                with path.open("a", encoding="utf-8") as handle:
+                    for text in missing:
+                        handle.write(text + "\n")
+            except OSError:
+                pass
+        session.set_config(phrase_seed=PHRASE_SEED_VERSION)
+    return kept
 
 
 #: 由待办标题派生的句子——两个模板，都只在待办未完成时出现
@@ -614,350 +639,3 @@ def phrase_pool(session: Session) -> list[Phrase]:
 # ------------------------------------------------------------------ 查询
 
 
-def rows(session: Session, include_done: bool = False,
-         only_starred: bool = False) -> list[Row]:
-    """清单数据：已按要求排好序，界面层只管显示。"""
-    now = session.now()
-    tasks = [t for t in session.state.visible_tasks() if include_done or t.done_at is None]
-    if only_starred:
-        tasks = [t for t in tasks if session.state.stars.active_for_task(t.task_id, now)]
-
-    breach_counts = stats.task_breach_counts(session.state) if session.stats_enabled else {}
-
-    def sort_key(task: Task):
-        active = session.state.stars.active_for_task(task.task_id, now)
-        soonest = min((s.expires_at for s in active), default=None)
-        risk = (soonest - now).total_seconds() if soonest else float("inf")
-        ddl = (task.ddl - now).total_seconds() if task.ddl else float("inf")
-        order = int(task.task_id) if task.task_id.isdigit() else 0
-        return (0 if active else 1, risk, ddl, -task.imp, order)
-
-    out: list[Row] = []
-    for task in sorted(tasks, key=sort_key):
-        active = session.state.stars.active_for_task(task.task_id, now)
-        status = "已完成" if task.done_at else ("已删除" if task.deleted else "未完成")
-        out.append(
-            Row(
-                task=task,
-                status=status,
-                breaches=breach_counts.get(task.task_id, 0),
-                stars=active,
-                ddl_overdue=bool(task.ddl and task.done_at is None and task.ddl <= now),
-            )
-        )
-    return out
-
-
-def task_detail(session: Session, task_id: str | int) -> tuple[Task, list[Star]]:
-    task = _task(session, task_id)
-    return task, session.state.stars.for_task(task.task_id)
-
-
-def report(session: Session, kind: str = "week", month: str | None = None) -> stats.Report:
-    """周报 / 月报。统计关闭时抛 InputError。"""
-    if not session.stats_enabled:
-        raise InputError("统计已关闭，可在设置里重新打开")
-    now = session.now()
-    if kind == "month":
-        try:
-            bucket = stats.month_bounds(now, month)
-        except ValueError as exc:
-            raise InputError(str(exc)) from None
-    else:
-        bucket = stats.week_bounds(now)
-    title = (
-        f"{bucket[0].year} 年 {bucket[0].month} 月"
-        if kind == "month"
-        else stats.iso_week_label(bucket[0])
-    )
-    return stats.build_report(session.state, bucket, title, now)
-
-
-def set_stats(session: Session, enabled: bool) -> None:
-    session.set_config(stats_enabled=enabled)
-
-
-# ------------------------------------------------------------------ 语录
-
-PHRASES_FILE = "phrases.txt"
-
-DEFAULT_PHRASES = [
-    "今天你 JOT 了没",
-    "随手记一条",
-    "答应自己的事，记一笔",
-    "一件一件，总会做完",
-    "集中力量，逐个击破",
-    "期待勾选的瞬间",
-]
-
-_PHRASES_HEADER = """# 顶部这句话就从这里取，一行一条，# 开头的行会被忽略。
-# 想自己加词条，直接在下面添一行、保存、再打开程序即可。
-
-"""
-
-
-def phrases(session: Session) -> list[str]:
-    """读数据目录里的 phrases.txt；没有就按默认内容创建一份，方便用户自己改。"""
-    path = session.store.home / PHRASES_FILE
-    if not path.exists():
-        try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(
-                _PHRASES_HEADER + "\n".join(DEFAULT_PHRASES) + "\n", encoding="utf-8"
-            )
-        except OSError:
-            return list(DEFAULT_PHRASES)
-
-    try:
-        lines = path.read_text(encoding="utf-8").splitlines()
-    except OSError:
-        return list(DEFAULT_PHRASES)
-
-    picked = [
-        line.strip()
-        for line in lines
-        if line.strip() and not line.strip().startswith("#")
-    ]
-    # 旧版本会把待办标题追加成「今天你X了没」并落盘；现在改成按未完成待办动态生成。
-    # 顺手把文件里这些残留（以及被删掉的旧默认句）清掉，用户自己写的句子不动。
-    cleaned_lines: list[str] = []
-    dirty = False
-    for raw in lines:
-        text = raw.strip()
-        if text in LEGACY_DEFAULTS or (
-            text and text not in DEFAULT_PHRASES and _looks_like_task_phrase(text)
-        ):
-            dirty = True
-            continue
-        cleaned_lines.append(raw)
-    if dirty:
-        # 迁移旧文件时，把当前默认句里缺的补上（顺便把新增的两句带过来）
-        present = {line.strip() for line in cleaned_lines}
-        for default in DEFAULT_PHRASES:
-            if default not in present:
-                cleaned_lines.append(default)
-        try:
-            path.write_text("\n".join(cleaned_lines).rstrip("\n") + "\n", encoding="utf-8")
-        except OSError:
-            pass
-        # 迁移之后立刻按新内容返回，别让第一次读的人少看到几句
-        kept = [
-            line.strip()
-            for line in cleaned_lines
-            if line.strip() and not line.strip().startswith("#")
-        ]
-
-    kept = [
-        line for line in picked
-        if line in DEFAULT_PHRASES or not _looks_like_task_phrase(line)
-    ]
-    kept = [line for line in kept if line not in LEGACY_DEFAULTS]
-    return kept or list(DEFAULT_PHRASES)
-
-
-#: 由待办标题派生的句子——两个模板，都只在待办未完成时出现
-PHRASE_TEMPLATES = (
-    "今天你{title}了没",
-    "别忘了{title}",
-)
-#: 只有两个字的待办名才好意思用这一句（「我画地为牢啊，高数！」）
-PHRASE_TEMPLATE_TWO_CHAR = "我画地为牢啊，{title}！"
-#: 太长的标题塞进语录会变成一句念不完的话，超过这个长度就不生成
-PHRASE_MAX_TITLE = 12
-#: 静态句子（含用户自己写的）的权重基准
-PHRASE_STATIC_WEIGHT = 1.0
-#: 待办派生句整组占语录池的目标比例（不论有几条待办、几个模板）
-PHRASE_TASK_SHARE = 0.10
-#: 统计句整组占语录池的目标比例
-PHRASE_STAT_SHARE = 0.15
-
-_TASK_PHRASE = re.compile(r"^今天你.+了没$")
-
-
-def _looks_like_task_phrase(text: str) -> bool:
-    return bool(_TASK_PHRASE.match(text))
-
-
-#: 早期版本写在默认语录里、后来被删掉的三句——遇到就从文件里清掉
-LEGACY_DEFAULTS = {
-    "先记下来，再想怎么做",
-    "写下来就成功了一半",
-    "别让它只是个念头",
-}
-
-
-@dataclass
-class Phrase:
-    """一条可以显示在顶部的句子，带出现权重。"""
-
-    text: str
-    weight: float = PHRASE_STATIC_WEIGHT
-    kind: str = "static"  # static | task | stat
-
-
-# ------------------------------------------------------------------ 查询
-
-
-def rows(session: Session, include_done: bool = False,
-         only_starred: bool = False) -> list[Row]:
-    """清单数据：已按要求排好序，界面层只管显示。"""
-    now = session.now()
-    tasks = [t for t in session.state.visible_tasks() if include_done or t.done_at is None]
-    if only_starred:
-        tasks = [t for t in tasks if session.state.stars.active_for_task(t.task_id, now)]
-
-    breach_counts = stats.task_breach_counts(session.state) if session.stats_enabled else {}
-
-    def sort_key(task: Task):
-        active = session.state.stars.active_for_task(task.task_id, now)
-        soonest = min((s.expires_at for s in active), default=None)
-        risk = (soonest - now).total_seconds() if soonest else float("inf")
-        ddl = (task.ddl - now).total_seconds() if task.ddl else float("inf")
-        order = int(task.task_id) if task.task_id.isdigit() else 0
-        return (0 if active else 1, risk, ddl, -task.imp, order)
-
-    out: list[Row] = []
-    for task in sorted(tasks, key=sort_key):
-        active = session.state.stars.active_for_task(task.task_id, now)
-        status = "已完成" if task.done_at else ("已删除" if task.deleted else "未完成")
-        out.append(
-            Row(
-                task=task,
-                status=status,
-                breaches=breach_counts.get(task.task_id, 0),
-                stars=active,
-                ddl_overdue=bool(task.ddl and task.done_at is None and task.ddl <= now),
-            )
-        )
-    return out
-
-
-def task_detail(session: Session, task_id: str | int) -> tuple[Task, list[Star]]:
-    task = _task(session, task_id)
-    return task, session.state.stars.for_task(task.task_id)
-
-
-def report(session: Session, kind: str = "week", month: str | None = None) -> stats.Report:
-    """周报 / 月报。统计关闭时抛 InputError。"""
-    if not session.stats_enabled:
-        raise InputError("统计已关闭，可在设置里重新打开")
-    now = session.now()
-    if kind == "month":
-        try:
-            bucket = stats.month_bounds(now, month)
-        except ValueError as exc:
-            raise InputError(str(exc)) from None
-    else:
-        bucket = stats.week_bounds(now)
-    title = (
-        f"{bucket[0].year} 年 {bucket[0].month} 月"
-        if kind == "month"
-        else stats.iso_week_label(bucket[0])
-    )
-    return stats.build_report(session.state, bucket, title, now)
-
-
-def set_stats(session: Session, enabled: bool) -> None:
-    session.set_config(stats_enabled=enabled)
-
-
-# ------------------------------------------------------------------ 语录
-
-PHRASES_FILE = "phrases.txt"
-
-DEFAULT_PHRASES = [
-    "今天你 JOT 了没",
-    "随手记一条",
-    "答应自己的事，记一笔",
-    "一件一件，总会做完",
-    "集中力量，逐个击破",
-    "期待勾选的瞬间",
-]
-
-_PHRASES_HEADER = """# 顶部这句话就从这里取，一行一条，# 开头的行会被忽略。
-# 想自己加词条，直接在下面添一行、保存、再打开程序即可。
-
-"""
-
-
-def phrases(session: Session) -> list[str]:
-    """读数据目录里的 phrases.txt；没有就按默认内容创建一份，方便用户自己改。"""
-    path = session.store.home / PHRASES_FILE
-    if not path.exists():
-        try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(
-                _PHRASES_HEADER + "\n".join(DEFAULT_PHRASES) + "\n", encoding="utf-8"
-            )
-        except OSError:
-            return list(DEFAULT_PHRASES)
-
-    try:
-        lines = path.read_text(encoding="utf-8").splitlines()
-    except OSError:
-        return list(DEFAULT_PHRASES)
-
-    picked = [
-        line.strip()
-        for line in lines
-        if line.strip() and not line.strip().startswith("#")
-    ]
-    # 旧版本会把待办标题追加成「今天你X了没」并落盘；现在改成按未完成待办动态生成。
-    # 顺手把文件里这些残留（以及被删掉的旧默认句）清掉，用户自己写的句子不动。
-    cleaned_lines: list[str] = []
-    dirty = False
-    for raw in lines:
-        text = raw.strip()
-        if text in LEGACY_DEFAULTS or (
-            text and text not in DEFAULT_PHRASES and _looks_like_task_phrase(text)
-        ):
-            dirty = True
-            continue
-        cleaned_lines.append(raw)
-    if dirty:
-        # 迁移旧文件时，把当前默认句里缺的补上（顺便把新增的两句带过来）
-        present = {line.strip() for line in cleaned_lines}
-        for default in DEFAULT_PHRASES:
-            if default not in present:
-                cleaned_lines.append(default)
-        try:
-            path.write_text("\n".join(cleaned_lines).rstrip("\n") + "\n", encoding="utf-8")
-        except OSError:
-            pass
-        # 迁移之后立刻按新内容返回，别让第一次读的人少看到几句
-        kept = [
-            line.strip()
-            for line in cleaned_lines
-            if line.strip() and not line.strip().startswith("#")
-        ]
-
-    kept = [
-        line for line in picked
-        if line in DEFAULT_PHRASES or not _looks_like_task_phrase(line)
-    ]
-    kept = [line for line in kept if line not in LEGACY_DEFAULTS]
-    return kept or list(DEFAULT_PHRASES)
-
-
-#: 记一条待办时，顺手往语录库塞一句「今天你 xxx 了没」
-PHRASE_TEMPLATE = "今天你{title}了没"
-#: 太长的标题塞进语录会变成一句话念不完，超过这个长度就不收了
-PHRASE_MAX_TITLE = 12
-
-
-def _remember_phrase(session: Session, title: str) -> None:
-    """把新待办揉进语录库；重复的不再加，写不进去也不影响记待办。"""
-    text = PHRASE_TEMPLATE.format(title=title)
-    path = session.store.home / PHRASES_FILE
-    phrases(session)  # 保证文件存在（第一次会自动创建）
-    try:
-        existing = path.read_text(encoding="utf-8").splitlines()
-    except OSError:
-        return
-    if any(line.strip() == text for line in existing):
-        return
-    try:
-        with path.open("a", encoding="utf-8") as handle:
-            handle.write(text + "\n")
-    except OSError:
-        return

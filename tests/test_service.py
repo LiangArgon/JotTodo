@@ -86,6 +86,33 @@ class Phrases(unittest.TestCase):
             texts = [p.text for p in service.phrase_pool(s)]
         self.assertIn("我自己写的", texts)
 
+    def test_new_defaults_are_present(self) -> None:
+        for line in (
+            "今日事，今日毕！",
+            "反复与坚持之后，柔水终成刻刀",
+            "添加[星标]，一键规划！",
+            "加油，DDL战神",
+            "让日程有序，让生活留白",
+        ):
+            self.assertIn(line, service.DEFAULT_PHRASES)
+
+    def test_upgrade_seeds_missing_defaults_once(self) -> None:
+        """老文件（只有旧默认句）升级后补上新句子；纯自定义文件不动。"""
+        (self.home / "phrases.txt").write_text(
+            "今天你 JOT 了没\n随手记一条\n", encoding="utf-8"
+        )
+        with Session.open(home=self.home, clock=FixedClock(t("2026-12-02 09:00"))) as s:
+            items = service.phrases(s)
+        self.assertIn("加油，DDL战神", items)
+        self.assertIn("加油，DDL战神", (self.home / "phrases.txt").read_text(encoding="utf-8"))
+
+        # 纯自定义的文件不该被塞默认句
+        (self.home / "phrases.txt").write_text("只有我自己这句\n", encoding="utf-8")
+        (self.home / "config.json").unlink(missing_ok=True)
+        with Session.open(home=self.home, clock=FixedClock(t("2026-12-02 09:00"))) as s:
+            items = service.phrases(s)
+        self.assertEqual(items, ["只有我自己这句"])
+
     def test_legacy_task_lines_are_filtered(self) -> None:
         """旧版本会把「今天你X了没」写进文件，现在读的时候要滤掉。"""
         (self.home / "phrases.txt").write_text(
