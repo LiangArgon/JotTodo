@@ -103,10 +103,39 @@ class GuiSmoke(unittest.TestCase):
     # ------------------------------------------------------------ 每行的「⋯」与右键
 
     def test_rows_expose_menu_and_activate(self) -> None:
-        """每行的「⋯」和右键都走同一个 on_menu 回调。"""
+        """每行的「⋯」与右键各走各的回调（⋯ = 详情面板，右键 = 菜单）。"""
         self.add("a")
         self.assertTrue(callable(self.app.list.on_menu))
+        self.assertTrue(callable(self.app.list.on_detail))
         self.assertTrue(callable(self.app.list.on_activate))
+
+    def test_detail_panel_lists_promises(self) -> None:
+        """「⋯」弹出的详情面板要能看到这条的全部承诺。"""
+        self.add("a")
+        self.app.on_star(1, "1")
+        self.app._show_detail("1", 200, 200)
+        self.root.update()
+
+        tops = [w for w in self.root.winfo_children() if isinstance(w, tk.Toplevel)]
+        self.assertTrue(tops, "没有弹出详情面板")
+
+        texts: list[str] = []
+
+        def walk(widget) -> None:
+            for child in widget.winfo_children():
+                if isinstance(child, tk.Label):
+                    texts.append(str(child.cget("text")))
+                walk(child)
+
+        for top in tops:
+            walk(top)
+            top.destroy()
+        joined = " ".join(texts)
+        self.assertIn("承诺记录", joined)
+        self.assertIn("L1", joined)
+
+    def test_filter_labels(self) -> None:
+        self.assertIn("当前待办", self.app.filter_chips)
 
     def test_hit_test_finds_the_row(self) -> None:
         """点击命中测试：落在第一行上应认出是哪一条。"""

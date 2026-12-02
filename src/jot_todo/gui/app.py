@@ -20,6 +20,7 @@ from ..store.session import Session
 from ..text import fmt
 from ..text.report import render as render_report
 from . import theme
+from .popup import DetailPopup, RoundedMenu
 from .theme import Chip, Card, RoundButton
 from .widgets import TaskList
 
@@ -136,7 +137,7 @@ class JotApp:
         filters = tk.Frame(right, bg=theme.PAGE_BG)
         filters.pack(side="right", padx=(0, int(10 * s)))
         self.filter_chips: dict[str, Chip] = {}
-        for name in ("未完成", "仅有承诺", "全部"):
+        for name in ("未完成", "当前待办", "全部"):
             chip = Chip(
                 filters, name, lambda n=name: self.on_filter(n), scale=s,
                 height=30, pad_x=12, selected=(name == "未完成"), bg=theme.PAGE_BG,
@@ -223,6 +224,7 @@ class JotApp:
             columns=COLUMNS,
             on_select=self._on_row_selected,
             on_menu=self._show_menu,
+            on_detail=self._show_detail,
             on_activate=lambda task_id: self.on_edit(task_id),
         )
         scroll = ttk.Scrollbar(holder, orient="vertical", command=self.list.yview)
@@ -240,7 +242,7 @@ class JotApp:
         bar.configure(bg=theme.CARD_BG)
 
         tk.Label(
-            bar, text="对选中的一条", bg=theme.CARD_BG, fg=theme.MUTED, font=theme.font(9)
+            bar, text="将这条星标为", bg=theme.CARD_BG, fg=theme.MUTED, font=theme.font(9)
         ).pack(side="left", padx=(0, int(8 * s)))
 
         self.buttons: dict[str, RoundButton] = {}
@@ -300,7 +302,7 @@ class JotApp:
                 rows = service.rows(
                     session,
                     include_done=(mode == "全部"),
-                    only_starred=(mode == "仅有承诺"),
+                    only_starred=(mode == "当前待办"),
                 )
                 stats_on = session.stats_enabled
                 now = session.now()
@@ -358,25 +360,63 @@ class JotApp:
     # ------------------------------------------------------------ 右键菜单
 
     def _show_menu(self, task_id: str, x_root: int, y_root: int) -> None:
-        menu = tk.Menu(
-            self.root, tearoff=0, bg=theme.CARD_BG, fg=theme.TEXT,
-            activebackground=theme.ACCENT_SOFT, activeforeground=theme.ACCENT,
-            bd=0, relief="flat", font=theme.font(10),
-        )
-        menu.add_command(label="今天做完", command=lambda: self.on_star(1, task_id))
-        menu.add_command(label="这周做完", command=lambda: self.on_star(2, task_id))
-        menu.add_command(label="自定义期限…", command=lambda: self.on_star(3, task_id))
-        menu.add_separator()
-        menu.add_command(label="打钩…", command=lambda: self.on_done(task_id))
-        menu.add_command(label="取消打钩", command=lambda: self.on_undone(task_id))
-        menu.add_command(label="撤回承诺", command=lambda: self.on_unstar(task_id))
-        menu.add_separator()
-        menu.add_command(label="编辑…", command=lambda: self.on_edit(task_id))
-        menu.add_command(label="删除…", command=lambda: self.on_remove(task_id))
+        """右键：圆角分组菜单。"""
+        def star(level: int):
+            return lambda: self.on_star(level, task_id)
+
+        items = [
+            ("section", "星标"),
+            ("item", "今天做完", star(1)),
+            ("item", "这周做完", star(2)),
+            ("item", "自定义期限…", star(3)),
+            ("sep",),
+            ("item", "打钩…", lambda: self.on_done(task_id)),
+            ("item", "取消打钩", lambda: self.on_undone(task_id)),
+            ("item", "撤回承诺", lambda: self.on_unstar(task_id)),
+            ("sep",),
+            ("item", "编辑…", lambda: self.on_edit(task_id)),
+            ("item", "删除…", lambda: self.on_remove(task_id)),
+        ]
+        menu = RoundedMenu(self.root, scale=self.scale, items=items)
+        menu.popup(x_root, y_root)
+
+    def _show_detail(self, task_id: str, x_root: int, y_root: int) -> None:
+        """「⋯」：这条的详情面板——基础信息、全部承诺记录、以及全部操作。"""
         try:
-            menu.tk_popup(x_root, y_root)
-        finally:
-            menu.grab_release()
+            with self._open() as session:
+                task, stars = service.task_detail(session, task_id)
+                now = session.now()
+        except (service.InputError, KeyError):
+            return
+
+        popup = DetailPopup(
+            self.root,
+            scale=self.scale,
+            app=self,
+            task=task,
+            stars=stars,
+            now=now,
+            on_action=lambda action: self._detail_action(task_id, action),
+        )
+        popup.popup(x_root, y_root)
+
+    def _detail_action(self, task_id: str, action: str) -> None:
+        if action == "star1":
+            self.on_star(1, task_id)
+        elif action == "star2":
+            self.on_star(2, task_id)
+        elif action == "star3":
+            self.on_star(3, task_id)
+        elif action == "done":
+            self.on_done(task_id)
+        elif action == "undone":
+            self.on_undone(task_id)
+        elif action == "unstar":
+            self.on_unstar(task_id)
+        elif action == "edit":
+            self.on_edit(task_id)
+        elif action == "remove":
+            self.on_remove(task_id)
 
     def on_filter(self, name: str) -> None:
         self.filter_var.set(name)

@@ -27,6 +27,7 @@ class TaskList(tk.Canvas):
         columns: list[tuple[str, str, int, str]],
         on_select: Callable[[str | None], None],
         on_menu: Callable[[str, int, int], None],
+        on_detail: Callable[[str, int, int], None],
         on_activate: Callable[[str], None],
     ) -> None:
         super().__init__(master, bg=theme.CARD_BG, highlightthickness=0, bd=0)
@@ -34,6 +35,7 @@ class TaskList(tk.Canvas):
         self.columns = columns
         self.on_select = on_select
         self.on_menu = on_menu
+        self.on_detail = on_detail
         self.on_activate = on_activate
 
         self.rows: list[service.Row] = []
@@ -50,7 +52,8 @@ class TaskList(tk.Canvas):
         self.bind("<Configure>", lambda _e: self.redraw())
         self.bind("<Motion>", self._on_motion)
         self.bind("<Leave>", self._on_leave)
-        self.bind("<Button-1>", self._on_click)
+        self.bind("<Button-1>", self._on_press)
+        self.bind("<ButtonRelease-1>", self._on_release_click)
         self.bind("<Button-3>", self._on_right_click)
         self.bind("<Double-Button-1>", self._on_double)
         self.bind("<MouseWheel>", self._on_wheel)
@@ -219,13 +222,18 @@ class TaskList(tk.Canvas):
                 font=self._f_small, tags=(tag,),
             )
         elif key == "imp":
-            filled = int(task.imp)
+            # 按「五颗星的整块」居中，再在块内左对齐——
+            # 否则 imp=1 时那颗星会贴着中心线，与 imp=3 的行错位。
+            filled = "★" * int(task.imp)
+            empty = "☆" * (5 - int(task.imp))
+            block = self._f_small.measure("★★★★★")
+            start = x if anchor == "w" else x + (w - block) / 2
             self.create_text(
-                txt_x, cy, text="★" * filled, anchor="e", fill=theme.ACCENT,
+                start, cy, text=filled, anchor="w", fill=theme.ACCENT,
                 font=self._f_small, tags=(tag,),
             )
             self.create_text(
-                txt_x + 1, cy, text="☆" * (5 - filled), anchor="w",
+                start + self._f_small.measure(filled), cy, text=empty, anchor="w",
                 fill="#D4D4D4", font=self._f_small, tags=(tag,),
             )
         elif key == "est":
@@ -276,14 +284,23 @@ class TaskList(tk.Canvas):
             self.hover = None
             self.redraw()
 
-    def _on_click(self, event) -> None:
-        task_id, part = self._hit(event.x, event.y)
+    def _on_press(self, event) -> None:
+        task_id, _part = self._hit(event.x, event.y)
         if task_id is None:
             self.select(None)
             return
-        self.select(task_id)
-        if part == "chip":
-            self.on_menu(task_id, event.x_root, event.y_root)
+        if task_id != self.selected:
+            self.select(task_id)
+
+    def _on_release_click(self, event) -> None:
+        """「⋯」在**松开**时打开详情面板。
+
+        如果放在按下时打开，面板会在同一次点击的松开事件里被立刻关掉，
+        表现就是「点了没反应」——这是第一版踩的坑。
+        """
+        task_id, part = self._hit(event.x, event.y)
+        if task_id is not None and part == "chip":
+            self.on_detail(task_id, event.x_root, event.y_root)
 
     def _on_right_click(self, event) -> None:
         task_id, _part = self._hit(event.x, event.y)
