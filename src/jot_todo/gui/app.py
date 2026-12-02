@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import tkinter as tk
+import tkinter.font as tkfont
 from datetime import datetime, timedelta
 from tkinter import messagebox, simpledialog, ttk
 from typing import Callable
@@ -382,60 +383,63 @@ class JotApp:
         self.phrase_var.set(random.choice(pool))
 
     def _show_guide(self) -> None:
-        pop = RoundedPopup(self.root, scale=self.scale, pad=int(16 * self.scale))
-        frame = pop.body
-        frame.configure(bg=theme.CARD_BG)
+        """指南正文在 gui/guide.py，改那里就行，不用碰界面代码。"""
+        from . import guide as guide_text
+
+        s = self.scale
+        pop = RoundedPopup(self.root, scale=s, pad=int(16 * s))
+        body = pop.body
+        body.configure(bg=theme.CARD_BG)
 
         tk.Label(
-            frame, text="📖  使用指南", bg=theme.CARD_BG, fg=theme.TEXT,
-            font=theme.font(12, "bold"), anchor="w",
-        ).pack(fill="x", pady=(0, int(6 * self.scale)))
+            body, text=guide_text.TITLE, bg=theme.CARD_BG, fg=theme.TEXT,
+            font=theme.font(13, "bold"), anchor="w",
+        ).pack(fill="x", pady=(0, int(8 * s)))
 
-        sections = [
-            ("记一条", [
-                "输入内容，可选 ddl、重要度、预估小时；回车即记下",
-                "ddl 可直接写：明天晚上8点 / 本周四6:40 / 12月25日 / 半小时后",
-            ]),
-            ("星标（承诺）", [
-                "选中一条 → 今天 / 这周 / 自定义；也可点行右侧 ⋯ 或右键",
-                "同档再星标 = 改期，不算违约；到期没做完 = 违约",
-            ]),
-            ("打钩 / 补记", [
-                "打钩时可填实际用时；忘了打钩选「选择时间…」挑过去的时刻",
-                "「取消打钩」若窗口已过，会改判为违约",
-            ]),
-            ("筛选与排序", [
-                "未完成 / 当前待办（点 ▾ 选档位）/ 全部",
-                "点表头按该列排序，再点一次反向；默认有承诺在前、到期近的在前",
-            ]),
-            ("周报", [
-                "顶部「周报」看本周；「统计」只关显示，不关记账",
-            ]),
-            ("小技巧", [
-                "双击行 = 编辑；选中按 Delete = 删除；「置顶」让窗口常在最前",
-                "这句语录可在数据目录的 phrases.txt 里自己加",
-            ]),
-        ]
-        for name, lines in sections:
-            tk.Label(
-                frame, text=name, bg=theme.CARD_BG, fg=theme.ACCENT,
-                font=theme.font(10, "bold"), anchor="w",
-            ).pack(fill="x", pady=(int(8 * self.scale), int(2 * self.scale)))
+        holder = tk.Frame(body, bg=theme.CARD_BG)
+        holder.pack(fill="both", expand=True)
+
+        # 行数按屏幕高度算，别让指南长到屏幕外面去
+        line_h = max(1, tkfont.Font(font=theme.font(9)).metrics("linespace"))
+        max_lines = max(8, int(self.root.winfo_screenheight() * 0.6 / line_h))
+        view = tk.Text(
+            holder, wrap="char", width=62, height=min(26, max_lines),
+            bg=theme.CARD_BG, fg=theme.TEXT, relief="flat", bd=0,
+            font=theme.font(9), padx=int(4 * s), pady=int(2 * s),
+            insertbackground=theme.TEXT, highlightthickness=0,
+        )
+        scroll = ttk.Scrollbar(holder, orient="vertical", command=view.yview)
+        view.configure(yscrollcommand=scroll.set)
+        view.pack(side="left", fill="both", expand=True)
+        scroll.pack(side="right", fill="y")
+
+        view.tag_configure(
+            "h", font=theme.font(10, "bold"), foreground=theme.ACCENT,
+            spacing1=int(10 * s), spacing3=int(2 * s),
+        )
+        view.tag_configure(
+            "b", font=theme.font(9), foreground=theme.TEXT,
+            lmargin1=int(10 * s), lmargin2=int(24 * s), spacing3=int(3 * s),
+        )
+        for name, lines in guide_text.SECTIONS:
+            view.insert("end", name + "\n", "h")
             for line in lines:
-                tk.Label(
-                    frame, text=f"· {line}", bg=theme.CARD_BG, fg=theme.TEXT,
-                    font=theme.font(9), anchor="w", justify="left",
-                ).pack(fill="x")
+                # 用不换行空格把「·」和正文粘在一起，否则偶尔会单独占一行
+                view.insert("end", "·\u00a0" + line + "\n", "b")
+        view.configure(state="disabled")
+        view.yview_moveto(0)
 
         chip = self.guide_chip
         pop.popup(chip.winfo_rootx(), chip.winfo_rooty() + chip.winfo_height() + 4)
-
     def _on_sort(self, column: str) -> None:
         """点表头：第一次升序，再点同列翻转。"""
-        if self.sort_col == column:
-            self.sort_desc = not self.sort_desc
-        else:
+        if self.sort_col != column:
             self.sort_col = column
+            self.sort_desc = False
+        elif not self.sort_desc:
+            self.sort_desc = True
+        else:
+            self.sort_col = None  # 第三下：回到默认顺序
             self.sort_desc = False
         self.refresh()
 

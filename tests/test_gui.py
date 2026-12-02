@@ -225,13 +225,27 @@ class GuiSmoke(unittest.TestCase):
         self.root.update()
         self.assertEqual(self.app.rows[0].task.est_min, 90)
 
-    def test_header_click_sorts_and_toggles(self) -> None:
+    def test_header_click_cycles_through_three_states(self) -> None:
         for name in ("a", "b", "c"):
             self.add(name)
-        self.app._on_sort("id")
+
+        self.app._on_sort("id")          # 升序
         self.assertEqual([r.title for r in self.app.rows], ["a", "b", "c"])
-        self.app._on_sort("id")
+
+        self.app._on_sort("id")          # 降序
         self.assertEqual([r.title for r in self.app.rows], ["c", "b", "a"])
+
+        self.app._on_sort("id")          # 第三下：回到默认顺序
+        self.assertIsNone(self.app.sort_col)
+        self.assertEqual(len(self.app.rows), 3)
+
+    def test_guide_mentions_three_state_sort(self) -> None:
+        """指南里必须写清「点第三下恢复默认」。"""
+        from jot_todo.gui import guide
+
+        text = guide.plain_text()
+        self.assertIn("第三次恢复默认", text)
+        self.assertIn("星标", text)
 
     def test_level_chip_text_shows_tier(self) -> None:
         """胶囊上写的是「当前待办 · 今天」，不是「1 级」。"""

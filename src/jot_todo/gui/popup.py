@@ -60,6 +60,9 @@ class RoundedPopup(tk.Toplevel):
 
         screen_w = self.winfo_screenwidth()
         screen_h = self.winfo_screenheight()
+        if h > screen_h - 60:  # 别让弹层高过屏幕
+            h = max(160, screen_h - 60)
+            self.canvas.configure(height=h)
         x = min(max(0, x_root), max(0, screen_w - w - 8))
         y = min(max(0, y_root), max(0, screen_h - h - 48))
 
