@@ -171,6 +171,8 @@ class Chip(RoundButton):
     def _colors(self) -> tuple[str, str, str]:
         if self.selected:
             return ACCENT_SOFT, ACCENT, ACCENT_SOFT
+        if getattr(self, "_hover", False):
+            return CHIP_HOVER, TEXT, ""
         return CHIP_BG, MUTED, ""
 
 
@@ -198,6 +200,8 @@ class SplitChip(RoundButton):
     def _colors(self) -> tuple[str, str, str]:
         if self.selected:
             return ACCENT_SOFT, ACCENT, ACCENT_SOFT
+        if getattr(self, "_hover", False):
+            return CHIP_HOVER, TEXT, ""
         return CHIP_BG, MUTED, ""
 
     def _draw(self) -> None:
@@ -219,6 +223,11 @@ class SplitChip(RoundButton):
             divider + self._arrow / 2, self._bh / 2,
             text="▾", anchor="center", fill=fg, font=font(8),
         )
+
+    def _paint(self, hover: bool = False, pressed: bool = False) -> None:
+        """父类的 _paint 只画矩形和文字，会把小箭头擦掉——这里连箭头一起重画。"""
+        self._hover = hover or pressed
+        self._draw()
 
     def _on_press(self, event) -> None:
         if event.x >= self._bw - self._arrow:

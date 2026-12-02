@@ -48,6 +48,8 @@ class RoundedPopup(tk.Toplevel):
         # 刚弹出时的瞬时失焦不算「点外面」——否则面板会一闪就没
         self._opened_at = 0.0
         self.bind("<FocusOut>", self._maybe_close)
+        # 点应用内任何地方（不只是窗口外）都关：全局监听一次点击
+        self.bind_all("<Button-1>", self._on_global_click, add="+")
 
     # -- 显示 --
     def popup(self, x_root: int, y_root: int) -> None:
@@ -79,7 +81,19 @@ class RoundedPopup(tk.Toplevel):
             return
         self.close()
 
+    def _on_global_click(self, event) -> None:
+        """点到弹层以外的任何地方都关（包括点主窗口里的列表、按钮）。"""
+        if time.monotonic() - self._opened_at < 0.25:
+            return
+        if str(event.widget).startswith(str(self)):
+            return
+        self.close()
+
     def close(self) -> None:
+        try:
+            self.unbind_all("<Button-1>")
+        except tk.TclError:
+            pass
         try:
             self.destroy()
         except tk.TclError:

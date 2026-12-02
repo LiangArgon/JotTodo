@@ -171,6 +171,13 @@ class TaskList(tk.Canvas):
         selected = self.selected == task.task_id
         hovered = self.hover == task.task_id
 
+        # 整行命中区：**先画**（透明的），否则它会盖住选中/悬停的底色，
+        # 让「淡蓝选中」看起来完全消失。
+        self.create_rectangle(
+            0, y, width, y + row_h,
+            fill="", outline="", tags=(tag, "hit"),
+        )
+
         if selected:
             bg = theme.ACCENT_SOFT
         elif hovered:
@@ -182,12 +189,6 @@ class TaskList(tk.Canvas):
                 self, 4, y + 2, width - 4, y + row_h - 2, int(theme.RADIUS_SM * self.scale),
                 fill=bg, outline=bg, tags=(tag, "bgr"),
             )
-
-        # 整行命中区：即使没悬停也要有 item，否则列与列之间的空白点不中
-        self.create_rectangle(
-            0, y, width, y + row_h,
-            fill=theme.CARD_BG, outline="", tags=(tag, "hit"),
-        )
 
         center_y = y + row_h / 2
         widths = self._widths()

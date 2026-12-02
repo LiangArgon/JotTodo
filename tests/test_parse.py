@@ -148,6 +148,48 @@ class PeriodWords(unittest.TestCase):
         self.assertEqual(parse.resolve("今天上午", later).moment, t("2026-12-02 13:30:00"))
 
 
+class RichWords(unittest.TestCase):
+    """更多口语词条：中文日期、礼拜、时长、冒号时刻。"""
+
+    def check(self, spec: str, expected: str) -> None:
+        self.assertEqual(parse.resolve(spec, WED).moment, t(expected), spec)
+
+    def test_colon_clock(self) -> None:
+        self.check("本周四晚上6:40", "2026-12-03 18:40:00")
+        self.check("今天下午3:30", "2026-12-02 15:30:00")
+        self.check("18:00", "2026-12-02 18:00:00")
+
+    def test_chinese_minute(self) -> None:
+        self.check("本周四晚上六点四十", "2026-12-03 18:40:00")
+        self.check("明早八点", "2026-12-03 08:00:00")
+
+    def test_cn_dates(self) -> None:
+        self.check("12月25日", "2026-12-25 23:59:59")
+        self.check("2026年12月25日", "2026-12-25 23:59:59")
+        self.check("25号", "2026-12-25 23:59:59")
+
+    def test_day_only_rolls_to_next_month(self) -> None:
+        resolved = parse.resolve("1号", WED)  # 12-01 已过
+        self.assertEqual(resolved.moment, t("2027-01-01 23:59:59"))
+        self.assertTrue(resolved.has_note)
+
+    def test_cn_durations(self) -> None:
+        self.check("半小时后", "2026-12-02 09:30:00")
+        self.check("一小时后", "2026-12-02 10:00:00")
+        self.check("两天后", "2026-12-04 23:59:59")
+        self.check("三周后", "2026-12-23 23:59:59")
+
+    def test_weekday_variants(self) -> None:
+        self.check("礼拜五", "2026-12-04 23:59:59")
+        self.check("下个星期三", "2026-12-09 23:59:59")
+
+    def test_bare_clock_rolls(self) -> None:
+        """只说「8:30」而今天已过 → 明天。"""
+        resolved = parse.resolve("8:30", WED)
+        self.assertEqual(resolved.moment, t("2026-12-03 08:30:00"))
+        self.assertTrue(resolved.has_note)
+
+
 class Unparsable(unittest.TestCase):
 
     def test_unknown_word(self) -> None:

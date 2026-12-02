@@ -32,6 +32,7 @@
 
 from __future__ import annotations
 
+import calendar
 import re
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
@@ -71,7 +72,7 @@ _REL_MINUTES = re.compile(r"^(\d+)\s*分钟后$")
 _THIS_WEEK = re.compile(r"^(?:本|这)?周([一二三四五六日天])$")
 _NEXT_WEEK = re.compile(r"^下周([一二三四五六日天])$")
 
-#: 「明天晚上8点」「本周五下午三点半」这类带具体钟点的写法。
+#: 「明天晚上8点」「本周四晚上6:40」「下午三点半」这类带钟点的写法。
 #: 日期与时段都用**穷举**而不是 `.*?`——否则「今晚8点」会被切成「今」+「晚」。
 _DATE_TOKEN = (
     r"(?:下周[一二三四五六日天]|本周[一二三四五六日天]|这周[一二三四五六日天]"
@@ -79,11 +80,37 @@ _DATE_TOKEN = (
     r"|\d{4}-\d{1,2}-\d{1,2}|\d{1,2}-\d{1,2})?"
 )
 _PERIOD_TOKEN = r"(?:凌晨|早上|上午|中午|下午|晚上|晚)?"
-_POINT = re.compile(
+_CLOCK = re.compile(
     rf"^(?P<date>{_DATE_TOKEN}){_PERIOD_TOKEN}"
-    r"(?P<hour>\d{1,2}|[一二三四五六七八九十两]{1,3})点"
-    r"(?P<minute>半|\d{1,2}分?)?$"
+    r"(?P<hour>\d{1,2}|[一二三四五六七八九十两]{1,3})"
+    r"(?P<sep>点|:|：)"
+    r"(?P<minute>半|\d{1,2}分?|[一二三四五六七八九十]{1,3}分?)?$"
 )
+
+#: 中文日期：12月25日 / 2026年12月25日 / 25号
+_CN_DATE = re.compile(r"^(?:(\d{4})年)?(\d{1,2})月(\d{1,2})[日号]$")
+_DAY_ONLY = re.compile(r"^(\d{1,2})[日号]$")
+
+#: 中文时长：半小时后 / 一小时之后 / 两天后 / 三周后 / 一个月后
+_CN_DURATION = re.compile(
+    r"^(?P<num>半|[一二三四五六七八九十两]+)\s*个?\s*(?P<unit>小时|钟头|天|日|周|月)后$"
+)
+
+#: 输入归一化：把口语写法折算成解析器认的形式
+_NORMALIZE = (
+    (re.compile(r"礼拜"), "周"),
+    (re.compile(r"星期"), "周"),
+    (re.compile(r"下个周"), "下周"),
+    (re.compile(r"以后|之后"), "后"),
+    (re.compile(r"点钟"), "点"),
+)
+
+
+def _normalize(text: str) -> str:
+    for pattern, replacement in _NORMALIZE:
+        text = pattern.sub(replacement, text)
+    return text
+
 
 _CN_DIGITS = {
     "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5,
@@ -92,7 +119,7 @@ _CN_DIGITS = {
 
 
 def _to_hour(text: str) -> int:
-    """`8` / `八` / `十二` 都认。"""
+    """`8` / `八` / `十二` / `四十` 都认。"""
     if text.isdigit():
         return int(text)
     if text == "十":
@@ -140,6 +167,16 @@ def _shift_years(day: date, years: int) -> date:
         return day.replace(year=day.year + years)
     except ValueError:  # 2 月 29 日 + 1 年
         return day.replace(year=day.year + years, day=28)
+
+
+def _month_length(day: date) -> int:
+    return calendar.monthrange(day.year, day.month)[1]
+
+
+def _add_months(day: date, months: int) -> date:
+    month_index = day.year * 12 + (day.month - 1) + months
+    year, month = divmod(month_index, 12)
+    return date(year, month + 1, 1)
 
 
 def _parse_pure_time(raw: str) -> datetime | None:
@@ -214,6 +251,46 @@ def _parse_body(body: str, now: datetime, forward: bool = True) -> Resolved:
     if m:
         return Resolved(now + timedelta(minutes=int(m.group(1))))
 
+    # 中文时长：半小时后 / 一小时之后 / 两天后 / 三周后 / 一个月后
+    m = _CN_DURATION.match(body)
+    if m:
+        num_text = m.group("num")
+        unit = m.group("unit")
+        amount = 0.5 if num_text == "半" else float(_to_hour(num_text))
+        if unit in ("小时", "钟头"):
+            return Resolved(now + timedelta(hours=amount))
+        if unit in ("天", "日"):
+            return Resolved(end_of_day(now + timedelta(days=amount)))
+        if unit == "周":
+            return Resolved(end_of_day(now + timedelta(days=7 * amount)))
+        # 月按 30 天近似，够用且不自作聪明
+        return Resolved(end_of_day(now + timedelta(days=30 * amount)), "「一个月」按 30 天算")
+
+    # 12月25日 / 2026年12月25日 / 25号
+    m = _CN_DATE.match(body)
+    if m:
+        year_text, month_text, day_text = m.groups()
+        year = int(year_text) if year_text else now.year
+        moment = _at(date(year, int(month_text), int(day_text)), END_OF_DAY, tz)
+        if not year_text and forward and moment < now:
+            target = _shift_years(date(year, int(month_text), int(day_text)), 1)
+            return Resolved(
+                _at(target, END_OF_DAY, tz), f"{month_text}月{day_text}日今年已过，按明年算"
+            )
+        return Resolved(moment)
+
+    m = _DAY_ONLY.match(body)
+    if m:
+        day = int(m.group(1))
+        base = date(now.year, now.month, 1)
+        days = _month_length(base)
+        moment = _at(base.replace(day=min(day, days)), END_OF_DAY, tz)
+        if forward and moment < now:
+            nxt = _add_months(base, 1)
+            moment = _at(nxt.replace(day=min(day, _month_length(nxt))), END_OF_DAY, tz)
+            return Resolved(moment, f"{day} 号这个月已过，按下个月算")
+        return Resolved(moment)
+
     # 时长写法：4h / 90m / 3d / 3天
     m = _DURATION.match(body)
     if m:
@@ -253,7 +330,7 @@ def resolve(spec: str, now: datetime, forward: bool = True) -> Resolved:
     不会因为「今年已经过去」被推到明年。
     """
     require_aware(now, "当前时刻")
-    raw = spec.strip()
+    raw = _normalize(spec.strip())
     if not raw:
         raise ValueError("时间词条不能为空")
 
@@ -276,8 +353,8 @@ def resolve(spec: str, now: datetime, forward: bool = True) -> Resolved:
     if raw in PERIODS:
         return Resolved(_at(now.date(), PERIODS[raw], now.tzinfo))
 
-    # 2.5) 带具体钟点：明天晚上8点 / 本周五下午三点半 / 8点
-    point = _POINT.match(raw)
+    # 2.5) 带具体钟点：明天晚上8点 / 本周四晚上6:40 / 下午三点半 / 8点
+    point = _CLOCK.match(raw)
     if point:
         date_part = (point.group("date") or "").strip()
         minute_text = point.group("minute")
@@ -294,12 +371,13 @@ def resolve(spec: str, now: datetime, forward: bool = True) -> Resolved:
             base = Resolved(end_of_day(now))
 
         hour = _to_hour(point.group("hour"))
-        if minute_text == "半":
-            minute = 30
-        elif minute_text:
-            minute = int(minute_text.rstrip("分"))
-        else:
+        if minute_text is None:
             minute = 0
+        elif minute_text == "半":
+            minute = 30
+        else:
+            digits = minute_text.rstrip("分")
+            minute = int(digits) if digits.isdigit() else _to_hour(digits)
 
         if (evening or period_word in ("下午", "晚上")) and hour < 12:
             hour += 12

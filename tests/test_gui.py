@@ -177,6 +177,46 @@ class GuiSmoke(unittest.TestCase):
         self.app.refresh()
         self.assertEqual([r.title for r in self.app.rows], ["b"])
 
+    def test_chip_keeps_arrow_after_hover(self) -> None:
+        """悬停重绘不能把「▾」擦掉——父类的 _paint 只画矩形和文字。"""
+        chip = self.app.filter_chips["当前待办"]
+        chip.event_generate("<Enter>")
+        self.root.update()
+        texts = [
+            chip.itemcget(item, "text")
+            for item in chip.find_all()
+            if chip.type(item) == "text"
+        ]
+        self.assertIn("▾", "".join(texts))
+
+    def test_clicking_inside_app_closes_popup(self) -> None:
+        """点主窗口里的任何地方都要关掉弹层（不只是点到窗口外）。"""
+        import time
+
+        self.add("a")
+        self.app._show_detail("1", 200, 200)
+        self.root.update()
+        tops = [w for w in self.root.winfo_children() if isinstance(w, tk.Toplevel)]
+        self.assertTrue(tops, "详情面板没弹出")
+
+        time.sleep(0.3)  # 躲开 0.25s 防抖
+        self.app.list.event_generate("<ButtonPress-1>", x=120, y=200)
+        self.root.update()
+        still = [w for w in self.root.winfo_children() if isinstance(w, tk.Toplevel)]
+        self.assertEqual(still, [], "点到应用内区域时弹层应当关闭")
+
+    def test_selected_row_keeps_highlight(self) -> None:
+        """回归：整行透明命中框必须画在底色之前，否则选中色被盖掉。"""
+        self.add("a")
+        self.app.list.select("1")
+        self.root.update()
+        colours = [
+            self.app.list.itemcget(item, "fill")
+            for item in self.app.list.find_all()
+            if self.app.list.type(item) == "polygon"
+        ]
+        self.assertIn("#EDF3FE", colours)  # ACCENT_SOFT
+
     def test_level_chip_text_shows_tier(self) -> None:
         """胶囊上写的是「当前待办 · 今天」，不是「1 级」。"""
         chip = self.app.filter_chips["当前待办"]
