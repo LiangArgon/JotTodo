@@ -504,17 +504,21 @@ def phrases(session: Session) -> list[str]:
     return kept or list(DEFAULT_PHRASES)
 
 
-#: 由待办标题生成的「今天你 xxx 了没」，只在待办未完成时出现
-PHRASE_TEMPLATE = "今天你{title}了没"
+#: 由待办标题派生的句子——两个模板，都只在待办未完成时出现
+PHRASE_TEMPLATES = (
+    "今天你{title}了没",
+    "别忘了{title}",
+)
+#: 只有两个字的待办名才好意思用这一句（「我画地为牢啊，高数！」）
+PHRASE_TEMPLATE_TWO_CHAR = "我画地为牢啊，{title}！"
 #: 太长的标题塞进语录会变成一句念不完的话，超过这个长度就不生成
 PHRASE_MAX_TITLE = 12
-#: 待办派生句的「整组权重」：不论有几条未完成待办，整组都只占这么多，
-#: 这样它们的总占比不会随待办数量变化（句数越多，单句分到越少）。
-PHRASE_TASK_GROUP_WEIGHT = 0.25
-#: 静态句子（含用户自己写的）的权重
+#: 静态句子（含用户自己写的）的权重基准
 PHRASE_STATIC_WEIGHT = 1.0
-#: 「今日待办剩余 x 条」这类数字句的权重
-PHRASE_STAT_WEIGHT = 0.8
+#: 待办派生句整组占语录池的目标比例（不论有几条待办、几个模板）
+PHRASE_TASK_SHARE = 0.10
+#: 统计句整组占语录池的目标比例
+PHRASE_STAT_SHARE = 0.15
 
 _TASK_PHRASE = re.compile(r"^今天你.+了没$")
 
@@ -543,33 +547,29 @@ class Phrase:
 def phrase_pool(session: Session) -> list[Phrase]:
     """语录池 = 静态句子 + 未完成待办派生的句子 + 实时统计句。
 
-    待办完成（或删除）后，它的那句就自然消失了——所以不需要在文件里增删。
+    两类动态句子按**目标占比**分配权重（待办句 10%、统计句 15%），
+    所以不论有几条待办、几句统计，它们的合计份额都是稳定的。
     """
-    pool = [Phrase(text=text) for text in phrases(session)]
+    static = [Phrase(text=text) for text in phrases(session)]
+    base = sum(p.weight for p in static) or PHRASE_STATIC_WEIGHT
 
     state = session.state
     now = session.now()
+
     task_phrases: list[Phrase] = []
     for task in state.visible_tasks():
         if task.done_at is not None:
             continue
         title = task.title.strip()
         if 1 <= len(title) <= PHRASE_MAX_TITLE:
-            task_phrases.append(
-                Phrase(
-                    text=PHRASE_TEMPLATE.format(title=title),
-                    weight=PHRASE_TASK_GROUP_WEIGHT,
-                    kind="task",
+            for template in PHRASE_TEMPLATES:
+                task_phrases.append(Phrase(template.format(title=title), 0.0, "task"))
+            if len(title) == 2:
+                task_phrases.append(
+                    Phrase(PHRASE_TEMPLATE_TWO_CHAR.format(title=title), 0.0, "task")
                 )
-            )
-    # 整组权重固定，内部平摊：1 条待办时它拿到全部，10 条时每条只拿 1/10，
-    # 但「今天你 xx 了没」这一类合计占比始终一样。
-    if task_phrases:
-        each = PHRASE_TASK_GROUP_WEIGHT / len(task_phrases)
-        for phrase in task_phrases:
-            phrase.weight = each
-    pool.extend(task_phrases)
 
+    stat_phrases: list[Phrase] = []
     today_left = this_week_left = 0
     for task in state.visible_tasks():
         for star in state.stars.active_for_task(task.task_id, now):
@@ -577,11 +577,10 @@ def phrase_pool(session: Session) -> list[Phrase]:
                 today_left += 1
             elif int(star.level) == int(StarLevel.L2):
                 this_week_left += 1
-
     if today_left:
-        pool.append(Phrase(f"今日待办剩余{today_left}条", PHRASE_STAT_WEIGHT, "stat"))
+        stat_phrases.append(Phrase(f"今日待办剩余{today_left}条", 0.0, "stat"))
     if this_week_left:
-        pool.append(Phrase(f"本周待办剩余{this_week_left}条", PHRASE_STAT_WEIGHT, "stat"))
+        stat_phrases.append(Phrase(f"本周待办剩余{this_week_left}条", 0.0, "stat"))
 
     done_today = sum(
         1
@@ -589,9 +588,212 @@ def phrase_pool(session: Session) -> list[Phrase]:
         if task.done_at is not None and task.done_at.date() == now.date()
     )
     if done_today:
-        pool.append(Phrase(f"今日已完成{done_today}条", PHRASE_STAT_WEIGHT, "stat"))
+        stat_phrases.append(Phrase(f"今日已完成{done_today}条", 0.0, "stat"))
 
-    return pool
+    # 按「实际存在的那几类」分账：某类为空时，它的份额不会被别类白吃掉，
+    # 这样每一类只要出现，占比就是既定的（待办 10%、统计 15%）。
+    shares = 0.0
+    if task_phrases:
+        shares += PHRASE_TASK_SHARE
+    if stat_phrases:
+        shares += PHRASE_STAT_SHARE
+    rest = 1.0 - shares
+    grand = base / rest if rest > 0.01 else base
+
+    if task_phrases:
+        each = grand * PHRASE_TASK_SHARE / len(task_phrases)
+        for phrase in task_phrases:
+            phrase.weight = each
+    if stat_phrases:
+        each = grand * PHRASE_STAT_SHARE / len(stat_phrases)
+        for phrase in stat_phrases:
+            phrase.weight = each
+
+    return static + task_phrases + stat_phrases
+
+# ------------------------------------------------------------------ 查询
+
+
+def rows(session: Session, include_done: bool = False,
+         only_starred: bool = False) -> list[Row]:
+    """清单数据：已按要求排好序，界面层只管显示。"""
+    now = session.now()
+    tasks = [t for t in session.state.visible_tasks() if include_done or t.done_at is None]
+    if only_starred:
+        tasks = [t for t in tasks if session.state.stars.active_for_task(t.task_id, now)]
+
+    breach_counts = stats.task_breach_counts(session.state) if session.stats_enabled else {}
+
+    def sort_key(task: Task):
+        active = session.state.stars.active_for_task(task.task_id, now)
+        soonest = min((s.expires_at for s in active), default=None)
+        risk = (soonest - now).total_seconds() if soonest else float("inf")
+        ddl = (task.ddl - now).total_seconds() if task.ddl else float("inf")
+        order = int(task.task_id) if task.task_id.isdigit() else 0
+        return (0 if active else 1, risk, ddl, -task.imp, order)
+
+    out: list[Row] = []
+    for task in sorted(tasks, key=sort_key):
+        active = session.state.stars.active_for_task(task.task_id, now)
+        status = "已完成" if task.done_at else ("已删除" if task.deleted else "未完成")
+        out.append(
+            Row(
+                task=task,
+                status=status,
+                breaches=breach_counts.get(task.task_id, 0),
+                stars=active,
+                ddl_overdue=bool(task.ddl and task.done_at is None and task.ddl <= now),
+            )
+        )
+    return out
+
+
+def task_detail(session: Session, task_id: str | int) -> tuple[Task, list[Star]]:
+    task = _task(session, task_id)
+    return task, session.state.stars.for_task(task.task_id)
+
+
+def report(session: Session, kind: str = "week", month: str | None = None) -> stats.Report:
+    """周报 / 月报。统计关闭时抛 InputError。"""
+    if not session.stats_enabled:
+        raise InputError("统计已关闭，可在设置里重新打开")
+    now = session.now()
+    if kind == "month":
+        try:
+            bucket = stats.month_bounds(now, month)
+        except ValueError as exc:
+            raise InputError(str(exc)) from None
+    else:
+        bucket = stats.week_bounds(now)
+    title = (
+        f"{bucket[0].year} 年 {bucket[0].month} 月"
+        if kind == "month"
+        else stats.iso_week_label(bucket[0])
+    )
+    return stats.build_report(session.state, bucket, title, now)
+
+
+def set_stats(session: Session, enabled: bool) -> None:
+    session.set_config(stats_enabled=enabled)
+
+
+# ------------------------------------------------------------------ 语录
+
+PHRASES_FILE = "phrases.txt"
+
+DEFAULT_PHRASES = [
+    "今天你 JOT 了没",
+    "随手记一条",
+    "答应自己的事，记一笔",
+    "一件一件，总会做完",
+    "集中力量，逐个击破",
+    "期待勾选的瞬间",
+]
+
+_PHRASES_HEADER = """# 顶部这句话就从这里取，一行一条，# 开头的行会被忽略。
+# 想自己加词条，直接在下面添一行、保存、再打开程序即可。
+
+"""
+
+
+def phrases(session: Session) -> list[str]:
+    """读数据目录里的 phrases.txt；没有就按默认内容创建一份，方便用户自己改。"""
+    path = session.store.home / PHRASES_FILE
+    if not path.exists():
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(
+                _PHRASES_HEADER + "\n".join(DEFAULT_PHRASES) + "\n", encoding="utf-8"
+            )
+        except OSError:
+            return list(DEFAULT_PHRASES)
+
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return list(DEFAULT_PHRASES)
+
+    picked = [
+        line.strip()
+        for line in lines
+        if line.strip() and not line.strip().startswith("#")
+    ]
+    # 旧版本会把待办标题追加成「今天你X了没」并落盘；现在改成按未完成待办动态生成。
+    # 顺手把文件里这些残留（以及被删掉的旧默认句）清掉，用户自己写的句子不动。
+    cleaned_lines: list[str] = []
+    dirty = False
+    for raw in lines:
+        text = raw.strip()
+        if text in LEGACY_DEFAULTS or (
+            text and text not in DEFAULT_PHRASES and _looks_like_task_phrase(text)
+        ):
+            dirty = True
+            continue
+        cleaned_lines.append(raw)
+    if dirty:
+        # 迁移旧文件时，把当前默认句里缺的补上（顺便把新增的两句带过来）
+        present = {line.strip() for line in cleaned_lines}
+        for default in DEFAULT_PHRASES:
+            if default not in present:
+                cleaned_lines.append(default)
+        try:
+            path.write_text("\n".join(cleaned_lines).rstrip("\n") + "\n", encoding="utf-8")
+        except OSError:
+            pass
+        # 迁移之后立刻按新内容返回，别让第一次读的人少看到几句
+        kept = [
+            line.strip()
+            for line in cleaned_lines
+            if line.strip() and not line.strip().startswith("#")
+        ]
+
+    kept = [
+        line for line in picked
+        if line in DEFAULT_PHRASES or not _looks_like_task_phrase(line)
+    ]
+    kept = [line for line in kept if line not in LEGACY_DEFAULTS]
+    return kept or list(DEFAULT_PHRASES)
+
+
+#: 由待办标题派生的句子——两个模板，都只在待办未完成时出现
+PHRASE_TEMPLATES = (
+    "今天你{title}了没",
+    "别忘了{title}",
+)
+#: 只有两个字的待办名才好意思用这一句（「我画地为牢啊，高数！」）
+PHRASE_TEMPLATE_TWO_CHAR = "我画地为牢啊，{title}！"
+#: 太长的标题塞进语录会变成一句念不完的话，超过这个长度就不生成
+PHRASE_MAX_TITLE = 12
+#: 静态句子（含用户自己写的）的权重基准
+PHRASE_STATIC_WEIGHT = 1.0
+#: 待办派生句整组占语录池的目标比例（不论有几条待办、几个模板）
+PHRASE_TASK_SHARE = 0.10
+#: 统计句整组占语录池的目标比例
+PHRASE_STAT_SHARE = 0.15
+
+_TASK_PHRASE = re.compile(r"^今天你.+了没$")
+
+
+def _looks_like_task_phrase(text: str) -> bool:
+    return bool(_TASK_PHRASE.match(text))
+
+
+#: 早期版本写在默认语录里、后来被删掉的三句——遇到就从文件里清掉
+LEGACY_DEFAULTS = {
+    "先记下来，再想怎么做",
+    "写下来就成功了一半",
+    "别让它只是个念头",
+}
+
+
+@dataclass
+class Phrase:
+    """一条可以显示在顶部的句子，带出现权重。"""
+
+    text: str
+    weight: float = PHRASE_STATIC_WEIGHT
+    kind: str = "static"  # static | task | stat
+
 
 # ------------------------------------------------------------------ 查询
 

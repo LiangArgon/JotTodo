@@ -110,6 +110,12 @@ class Phrases(unittest.TestCase):
 class PhraseShare(unittest.TestCase):
     """待办派生句的总占比不能随待办条数变化。"""
 
+    def setUp(self) -> None:
+        self.home = workdir()
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.home, ignore_errors=True)
+
     def share(self, count: int) -> float:
         home = workdir()
         try:
@@ -124,10 +130,35 @@ class PhraseShare(unittest.TestCase):
         return task / total
 
     def test_share_is_constant(self) -> None:
+        """待办句整组占 10%，且不随待办条数变化。"""
         two = self.share(2)
         ten = self.share(10)
         self.assertAlmostEqual(two, ten, places=3)
-        self.assertLess(two, 0.08)  # 总量也要小
+        self.assertAlmostEqual(two, 0.10, places=2)
+
+    def test_stat_share_is_fifteen_percent(self) -> None:
+        home = workdir()
+        try:
+            with Session.open(home=home, clock=FixedClock(t("2026-12-02 09:00"))) as s:
+                task = service.add(s, "写报告")
+                service.star(s, task.task.task_id, 1)
+                service.done(s, task.task.task_id)
+                pool = service.phrase_pool(s)
+        finally:
+            shutil.rmtree(home, ignore_errors=True)
+        stat = sum(p.weight for p in pool if p.kind == "stat")
+        total = sum(p.weight for p in pool)
+        self.assertAlmostEqual(stat / total, 0.15, places=2)
+
+    def test_two_char_title_gets_extra_template(self) -> None:
+        """两个字的待办名多一句「我画地为牢啊，xx！」。"""
+        with Session.open(home=self.home, clock=FixedClock(t("2026-12-02 09:00"))) as s:
+            service.add(s, "高数")
+            service.add(s, "写实验报告")
+            texts = [p.text for p in service.phrase_pool(s)]
+        self.assertIn("我画地为牢啊，高数！", texts)
+        self.assertIn("今天你高数了没", texts)
+        self.assertFalse(any("我画地为牢啊" in t and "写实验报告" in t for t in texts))
 
 
 class StatPhrases(unittest.TestCase):
