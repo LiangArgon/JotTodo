@@ -62,35 +62,83 @@ class Phrases(unittest.TestCase):
         with Session.open(home=self.home, clock=FixedClock(t("2026-12-02 09:00"))) as s:
             self.assertEqual(service.phrases(s), ["a", "b"])
 
-    def test_new_task_becomes_a_phrase(self) -> None:
-        """记一条「高数」，语录库里就多一句「今天你高数了没」。"""
+    def test_unfinished_task_becomes_a_phrase(self) -> None:
+        """未完成的待办会派生一句「今天你高数了没」。"""
         with Session.open(home=self.home, clock=FixedClock(t("2026-12-02 09:00"))) as s:
-            service.add(s, "高数")
-            items = service.phrases(s)
-        self.assertIn("今天你高数了没", items)
+            task = service.add(s, "高数")
+            texts = [p.text for p in service.phrase_pool(s)]
+            self.assertIn("今天你高数了没", texts)
 
-    def test_phrase_added_once_only(self) -> None:
-        with Session.open(home=self.home, clock=FixedClock(t("2026-12-02 09:00"))) as s:
-            service.add(s, "高数")
-            service.add(s, "高数")
-            items = service.phrases(s)
-        self.assertEqual(items.count("今天你高数了没"), 1)
+            service.done(s, task.task.task_id)
+            texts = [p.text for p in service.phrase_pool(s)]
+        self.assertNotIn("今天你高数了没", texts, "完成后这句应该消失")
 
     def test_long_title_not_turned_into_phrase(self) -> None:
         long_title = "把计概大作业的实验报告和演示视频都整理好"
         with Session.open(home=self.home, clock=FixedClock(t("2026-12-02 09:00"))) as s:
             service.add(s, long_title)
-            items = service.phrases(s)
-        self.assertFalse(any("今天你" in p and long_title in p for p in items))
+            texts = [p.text for p in service.phrase_pool(s)]
+        self.assertFalse(any(long_title in p for p in texts))
 
-    def test_existing_phrases_are_kept(self) -> None:
-        """追加新句子，不能把用户自己写的冲掉。"""
+    def test_user_phrases_are_kept(self) -> None:
         (self.home / "phrases.txt").write_text("我自己写的\n", encoding="utf-8")
         with Session.open(home=self.home, clock=FixedClock(t("2026-12-02 09:00"))) as s:
-            service.add(s, "背单词")
+            texts = [p.text for p in service.phrase_pool(s)]
+        self.assertIn("我自己写的", texts)
+
+    def test_legacy_task_lines_are_filtered(self) -> None:
+        """旧版本会把「今天你X了没」写进文件，现在读的时候要滤掉。"""
+        (self.home / "phrases.txt").write_text(
+            "今天你 JOT 了没\n今天你高数了没\n我自己写的\n", encoding="utf-8"
+        )
+        with Session.open(home=self.home, clock=FixedClock(t("2026-12-02 09:00"))) as s:
             items = service.phrases(s)
+        self.assertIn("今天你 JOT 了没", items)   # 默认那句保留
+        self.assertNotIn("今天你高数了没", items)  # 历史残留滤掉
         self.assertIn("我自己写的", items)
-        self.assertIn("今天你背单词了没", items)
+
+    def test_task_phrases_weight_less(self) -> None:
+        with Session.open(home=self.home, clock=FixedClock(t("2026-12-02 09:00"))) as s:
+            service.add(s, "高数")
+            pool = {p.text: p for p in service.phrase_pool(s)}
+        self.assertLess(
+            pool["今天你高数了没"].weight, pool["随手记一条"].weight,
+            "待办派生的句子应该更少出现",
+        )
+
+
+class StatPhrases(unittest.TestCase):
+
+    def setUp(self) -> None:
+        self.home = workdir()
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.home, ignore_errors=True)
+
+    def test_remaining_counts_follow_promises(self) -> None:
+        clock = FixedClock(t("2026-12-02 09:00"))
+        with Session.open(home=self.home, clock=clock) as s:
+            first = service.add(s, "写报告")
+            second = service.add(s, "背单词")
+            service.star(s, first.task.task_id, 1)   # 今天
+            service.star(s, second.task.task_id, 2)  # 这周
+            texts = [p.text for p in service.phrase_pool(s)]
+        self.assertIn("今日待办剩余1条", texts)
+        self.assertIn("本周待办剩余1条", texts)
+
+    def test_completed_today_counted(self) -> None:
+        clock = FixedClock(t("2026-12-02 09:00"))
+        with Session.open(home=self.home, clock=clock) as s:
+            task = service.add(s, "写报告")
+            service.done(s, task.task.task_id)
+            texts = [p.text for p in service.phrase_pool(s)]
+        self.assertIn("今日已完成1条", texts)
+
+    def test_no_stat_lines_without_data(self) -> None:
+        clock = FixedClock(t("2026-12-02 09:00"))
+        with Session.open(home=self.home, clock=clock) as s:
+            texts = [p.text for p in service.phrase_pool(s)]
+        self.assertFalse(any("剩余" in p or "已完成" in p for p in texts))
 
 
 class ReportLayout(unittest.TestCase):

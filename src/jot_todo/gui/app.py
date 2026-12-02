@@ -367,20 +367,22 @@ class JotApp:
         self._update_actions()
 
     def _load_phrases(self) -> None:
+        """语录池随数据变：未完成的待办、剩余承诺数、今日完成数都在里面。"""
         try:
             with self._open() as session:
-                self.phrases = service.phrases(session)
+                self.pool = service.phrase_pool(session)
         except Exception:  # noqa: BLE001 - 读不到就用默认
-            self.phrases = list(service.DEFAULT_PHRASES)
+            self.pool = [service.Phrase(text=p) for p in service.DEFAULT_PHRASES]
         self._next_phrase()
 
     def _next_phrase(self) -> None:
         import random
 
-        pool = [p for p in getattr(self, "phrases", []) if p != self.phrase_var.get()]
+        pool = [p for p in getattr(self, "pool", []) if p.text != self.phrase_var.get()]
         if not pool:
-            pool = list(service.DEFAULT_PHRASES)
-        self.phrase_var.set(random.choice(pool))
+            pool = [service.Phrase(text=p) for p in service.DEFAULT_PHRASES]
+        picked = random.choices(pool, weights=[max(p.weight, 0.01) for p in pool], k=1)[0]
+        self.phrase_var.set(picked.text)
 
     def _show_guide(self) -> None:
         """指南正文在 gui/guide.py，改那里就行，不用碰界面代码。"""
@@ -671,7 +673,7 @@ class JotApp:
 
         def action(session: Session) -> str:
             outcome = service.add(session, title, ddl, self.imp_var.get(), est_min)
-            self.phrases = service.phrases(session)  # 新待办会变成一句语录
+            self.pool = service.phrase_pool(session)  # 新待办会变成一句语录
             text = f"已记下 #{outcome.task.task_id}「{outcome.task.title}」"
             if outcome.note:
                 text += f"  ⚠ {outcome.note}"
