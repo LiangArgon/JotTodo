@@ -174,6 +174,70 @@ class Chip(RoundButton):
         return CHIP_BG, MUTED, ""
 
 
+class SplitChip(RoundButton):
+    """左边文字是主操作、右边小箭头弹菜单的胶囊（用于「当前待办 · 今天 ▾」）。"""
+
+    def __init__(self, master, text, on_click, on_menu, *, scale=1.0,
+                 selected=False, height=30, pad_x=12, arrow=18, bg=None,
+                 font_size=9) -> None:
+        self.on_click = on_click
+        self.on_menu = on_menu
+        self.selected = selected
+        self._arrow = int(arrow * scale)
+        self._pad = int(pad_x * scale)
+        super().__init__(
+            master, text, lambda: None, kind="secondary", scale=scale,
+            height=height, pad_x=pad_x, font_size=font_size, bg=bg,
+        )
+        # 父类按文字宽度算好了，这里再给右边的箭头腾出一块
+        self._bw += self._arrow
+        self.configure(width=self._bw)
+        self._draw()
+        self.bind("<Button-1>", self._on_press, add="+")
+
+    def _colors(self) -> tuple[str, str, str]:
+        if self.selected:
+            return ACCENT_SOFT, ACCENT, ACCENT_SOFT
+        return CHIP_BG, MUTED, ""
+
+    def _draw(self) -> None:
+        self.delete("all")
+        fill, fg, border = self._colors()
+        round_rect(self, 1, 1, self._bw - 1, self._bh - 1, self._radius,
+                   fill=fill, outline=border or fill, width=1)
+        self.create_text(
+            self._pad, self._bh / 2, text=self.text, anchor="w",
+            fill=fg, font=font(9),
+        )
+        # 箭头区左侧一条细线，暗示「箭头这里可以单独点」
+        divider = self._bw - self._arrow
+        self.create_line(
+            divider, self._bh * 0.32, divider, self._bh * 0.68,
+            fill=fg, width=1,
+        )
+        self.create_text(
+            divider + self._arrow / 2, self._bh / 2,
+            text="▾", anchor="center", fill=fg, font=font(8),
+        )
+
+    def _on_press(self, event) -> None:
+        if event.x >= self._bw - self._arrow:
+            self.on_menu()
+        else:
+            self.on_click()
+
+    def set_text(self, text: str) -> None:
+        self.text = text
+        measure = tkfont.Font(font=font(9)).measure(text)
+        self._bw = max(int(60 * self.scale), measure + 2 * self._pad) + self._arrow
+        self.configure(width=self._bw)
+        self._draw()
+
+    def set_selected(self, selected: bool) -> None:
+        self.selected = selected
+        self._draw()
+
+
 class Card(tk.Frame):
     """白色圆角卡片。
 

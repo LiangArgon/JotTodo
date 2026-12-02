@@ -71,6 +71,39 @@ _REL_MINUTES = re.compile(r"^(\d+)\s*分钟后$")
 _THIS_WEEK = re.compile(r"^(?:本|这)?周([一二三四五六日天])$")
 _NEXT_WEEK = re.compile(r"^下周([一二三四五六日天])$")
 
+#: 「明天晚上8点」「本周五下午三点半」这类带具体钟点的写法。
+#: 日期与时段都用**穷举**而不是 `.*?`——否则「今晚8点」会被切成「今」+「晚」。
+_DATE_TOKEN = (
+    r"(?:下周[一二三四五六日天]|本周[一二三四五六日天]|这周[一二三四五六日天]"
+    r"|周[一二三四五六日天]|周末|今天|明天|后天|今晚|明早"
+    r"|\d{4}-\d{1,2}-\d{1,2}|\d{1,2}-\d{1,2})?"
+)
+_PERIOD_TOKEN = r"(?:凌晨|早上|上午|中午|下午|晚上|晚)?"
+_POINT = re.compile(
+    rf"^(?P<date>{_DATE_TOKEN}){_PERIOD_TOKEN}"
+    r"(?P<hour>\d{1,2}|[一二三四五六七八九十两]{1,3})点"
+    r"(?P<minute>半|\d{1,2}分?)?$"
+)
+
+_CN_DIGITS = {
+    "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5,
+    "六": 6, "七": 7, "八": 8, "九": 9, "十": 10,
+}
+
+
+def _to_hour(text: str) -> int:
+    """`8` / `八` / `十二` 都认。"""
+    if text.isdigit():
+        return int(text)
+    if text == "十":
+        return 10
+    if "十" in text:
+        head, _, tail = text.partition("十")
+        tens = _CN_DIGITS.get(head, 1) if head else 1
+        ones = _CN_DIGITS.get(tail, 0) if tail else 0
+        return tens * 10 + ones
+    return _CN_DIGITS.get(text, 0)
+
 
 @dataclass(frozen=True)
 class Resolved:
@@ -242,6 +275,48 @@ def resolve(spec: str, now: datetime, forward: bool = True) -> Resolved:
     # 2) 只写时段词，意为「今天 + 这个时段」
     if raw in PERIODS:
         return Resolved(_at(now.date(), PERIODS[raw], now.tzinfo))
+
+    # 2.5) 带具体钟点：明天晚上8点 / 本周五下午三点半 / 8点
+    point = _POINT.match(raw)
+    if point:
+        date_part = (point.group("date") or "").strip()
+        minute_text = point.group("minute")
+        # 时段词被日期词吃掉了（「今晚」「明晚」），但它本身表示傍晚
+        evening = "晚" in date_part
+        period_word = next(
+            (w for w in ("凌晨", "早上", "上午", "中午", "下午", "晚上") if w in raw),
+            None,
+        )
+
+        if date_part:
+            base = _parse_body(date_part, now, forward)
+        else:
+            base = Resolved(end_of_day(now))
+
+        hour = _to_hour(point.group("hour"))
+        if minute_text == "半":
+            minute = 30
+        elif minute_text:
+            minute = int(minute_text.rstrip("分"))
+        else:
+            minute = 0
+
+        if (evening or period_word in ("下午", "晚上")) and hour < 12:
+            hour += 12
+        elif period_word == "中午" and hour < 11:
+            hour += 12
+        elif period_word == "凌晨" and hour == 12:
+            hour = 0
+
+        moment = base.moment.replace(
+            hour=hour % 24, minute=minute, second=0, microsecond=0
+        )
+        note = base.note
+        if forward and not date_part and moment < now:
+            # 只说「8点」而今天 8 点已过 → 按明天算
+            moment += timedelta(days=1)
+            note = "今天这个钟点已经过了，按明天算"
+        return Resolved(moment, note)
 
     # 3) 拆出末尾的时段词，例如「今天下午」「本周五上午」
     for word in sorted(PERIODS, key=len, reverse=True):

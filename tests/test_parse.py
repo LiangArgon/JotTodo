@@ -82,6 +82,38 @@ class DateWords(unittest.TestCase):
         self.assertTrue(resolved.has_note)
 
 
+class PointInTime(unittest.TestCase):
+    """带具体钟点的写法：明天晚上8点 / 下午三点半 / 八点。"""
+
+    def check(self, spec: str, expected: str) -> None:
+        self.assertEqual(parse.resolve(spec, WED).moment, t(expected), spec)
+
+    def test_date_plus_point(self) -> None:
+        self.check("明天晚上8点", "2026-12-03 20:00:00")
+        self.check("明天晚上8点30分", "2026-12-03 20:30:00")
+        self.check("今天下午3点", "2026-12-02 15:00:00")
+        self.check("今天上午8点", "2026-12-02 08:00:00")
+        self.check("今晚8点", "2026-12-02 20:00:00")
+
+    def test_chinese_numerals(self) -> None:
+        """「八」和「8」一样。"""
+        self.check("明天晚上八点", "2026-12-03 20:00:00")
+        self.check("明天晚上八点半", "2026-12-03 20:30:00")
+        self.check("明天中午十二点", "2026-12-03 12:00:00")
+        self.check("本周五下午三点", "2026-12-04 15:00:00")
+
+    def test_bare_point_rolls_to_tomorrow(self) -> None:
+        """只说「8点」，而今天 8 点已过 → 明天 8 点，并给出提示。"""
+        resolved = parse.resolve("8点", WED)  # 现在是 09:00
+        self.assertEqual(resolved.moment, t("2026-12-03 08:00:00"))
+        self.assertTrue(resolved.has_note)
+
+    def test_bare_point_later_today(self) -> None:
+        self.assertEqual(
+            parse.resolve("20点", WED).moment, t("2026-12-02 20:00:00")
+        )
+
+
 class PeriodWords(unittest.TestCase):
     """时段词：上午 13:30、中午 12:00、下午 18:30、晚上 23:59:59。"""
 

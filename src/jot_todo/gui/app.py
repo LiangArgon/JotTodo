@@ -23,7 +23,7 @@ from ..text.report import render as render_report
 from . import theme
 from .picker import TimePicker, iso_minute
 from .popup import DetailPopup, RoundedMenu
-from .theme import Chip, Card, RoundButton
+from .theme import Chip, Card, RoundButton, SplitChip
 from .widgets import TaskList
 
 APP_TITLE = "JotTodo · 随手记"
@@ -43,8 +43,6 @@ COMMON_DEADLINES = [
     "自定义…",
 ]
 
-#: 顶部「当前待办」旁边可选的范围（按到期远近排的级别）
-LEVEL_CHOICES = ["1级", "2级", "3级", "全部级别"]
 
 COLUMNS: list[tuple[str, str, int, str]] = [
     ("id", "ID", 40, "center"),
@@ -114,7 +112,7 @@ class JotApp:
             font=theme.font(17, "bold"),
         ).pack(side="left")
         tk.Label(
-            left, text="  随手记一条，给它一个期限，到期算账",
+            left, text="  随手记一条",
             bg=theme.PAGE_BG, fg=theme.MUTED, font=theme.font(9),
         ).pack(side="left", pady=(int(4 * s), 0))
 
@@ -141,21 +139,23 @@ class JotApp:
 
         filters = tk.Frame(right, bg=theme.PAGE_BG)
         filters.pack(side="right", padx=(0, int(10 * s)))
-        self.filter_chips: dict[str, Chip] = {}
+        self.filter_chips: dict[str, tk.Widget] = {}
+        self.star_level: int | None = 1  # None = 全部档位
         for name in ("未完成", "当前待办", "全部"):
-            chip = Chip(
-                filters, name, lambda n=name: self.on_filter(n), scale=s,
-                height=30, pad_x=12, selected=(name == "未完成"), bg=theme.PAGE_BG,
-            )
+            if name == "当前待办":
+                # 文字点一下切到这个模式，右边小箭头单独弹档位菜单
+                chip: tk.Widget = SplitChip(
+                    filters, "当前待办 · 今天", lambda: self.on_filter("当前待办"),
+                    self._show_level_menu, scale=s, height=30, pad_x=12,
+                    bg=theme.PAGE_BG,
+                )
+            else:
+                chip = Chip(
+                    filters, name, lambda n=name: self.on_filter(n), scale=s,
+                    height=30, pad_x=12, selected=(name == "未完成"), bg=theme.PAGE_BG,
+                )
             chip.pack(side="left", padx=(0, int(4 * s)))
             self.filter_chips[name] = chip
-
-        # 「级别」下拉：只在「当前待办」模式下出现，避免顶部拥挤
-        self.level_var = tk.StringVar(value="1级")
-        self.level_box = ttk.Combobox(
-            filters, textvariable=self.level_var, values=LEVEL_CHOICES,
-            width=6, state="readonly", font=theme.font(9),
-        )
 
     def _build_add_card(self) -> None:
         s = self.scale
@@ -240,10 +240,10 @@ class JotApp:
             on_detail=self._show_detail,
             on_activate=lambda task_id: self.on_edit(task_id),
         )
-        scroll = ttk.Scrollbar(holder, orient="vertical", command=self.list.yview)
-        self.list.configure(yscrollcommand=scroll.set)
+        self.scroll = ttk.Scrollbar(holder, orient="vertical", command=self.list.yview)
+        self.list.configure(yscrollcommand=self.scroll.set)
         self.list.pack(side="left", fill="both", expand=True)
-        scroll.pack(side="right", fill="y")
+        self.scroll.pack(side="right", fill="y")
 
         self.list.bind("<Delete>", lambda _e: self.on_remove())
 
@@ -317,12 +317,11 @@ class JotApp:
                     include_done=(mode == "全部"),
                     only_starred=(mode == "当前待办"),
                 )
-                if mode == "当前待办":
-                    picked = self.level_var.get()
-                    if picked != "全部级别":
-                        need = int(picked[0])
-                        # 承诺按到期远近编号，有 2 条才有「2 级」
-                        rows = [r for r in rows if len(r.stars) >= need]
+                if mode == "当前待办" and self.star_level is not None:
+                    rows = [
+                        r for r in rows
+                        if any(int(st.level) == self.star_level for st in r.stars)
+                    ]
                 stats_on = session.stats_enabled
                 now = session.now()
                 home = session.store.home
@@ -332,6 +331,11 @@ class JotApp:
 
         self.rows = rows
         self.stats_on = stats_on
+        # 内容装得下就把滚动条收起来，别让人以为还能滑
+        if self.list.needs_scroll():
+            self.scroll.pack(side="right", fill="y")
+        else:
+            self.scroll.pack_forget()
         self.stats_chip.set_selected(stats_on)
         self.list.set_rows(rows, now, show_breach=stats_on)
         self.path_label.configure(text=f"数据目录 {home}")
@@ -441,11 +445,35 @@ class JotApp:
         self.filter_var.set(name)
         for key, chip in self.filter_chips.items():
             chip.set_selected(key == name)
-        if name == "当前待办":
-            self.level_box.pack(side="left", padx=(int(6 * self.scale), 0))
-        else:
-            self.level_box.pack_forget()
         self.refresh()
+
+    def _show_level_menu(self) -> None:
+        """「当前待办 ▾」里选只看哪一档承诺。"""
+        from ..core.model import StarLevel
+
+        def pick(level: int | None):
+            def apply() -> None:
+                self.star_level = level
+                chip = self.filter_chips["当前待办"]
+                label = "全部" if level is None else StarLevel(level).label
+                chip.set_text(f"当前待办 · {label}")  # type: ignore[attr-defined]
+                if self.filter_var.get() != "当前待办":
+                    self.on_filter("当前待办")
+                else:
+                    self.refresh()
+            return apply
+
+        items = [("section", "只看哪一档承诺")]
+        for level in (1, 2, 3):
+            items.append(("item", StarLevel(level).label, pick(level)))
+        items.append(("sep",))
+        items.append(("item", "全部档位", pick(None)))
+
+        chip = self.filter_chips["当前待办"]
+        menu = RoundedMenu(self.root, scale=self.scale, items=items)
+        menu.popup(
+            chip.winfo_rootx(), chip.winfo_rooty() + chip.winfo_height() + 4
+        )
 
     # ------------------------------------------------------------ 时间选择
 

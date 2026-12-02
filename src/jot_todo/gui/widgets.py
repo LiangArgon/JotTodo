@@ -141,7 +141,7 @@ class TaskList(tk.Canvas):
                 fill=theme.FAINT,
                 font=self._f,
             )
-            self.configure(scrollregion=(0, 0, width, header_h + int(120 * self.scale)))
+            self._sync_scroll(self.winfo_height(), header_h + int(120 * self.scale))
             return
 
         y = header_h + int(4 * self.scale)
@@ -149,7 +149,20 @@ class TaskList(tk.Canvas):
             self._draw_row(row, y, row_h, width, xs)
             y += row_h
 
-        self.configure(scrollregion=(0, 0, width, y + int(6 * self.scale)))
+        self._sync_scroll(self.winfo_height(), y + int(6 * self.scale))
+
+    def needs_scroll(self) -> bool:
+        return getattr(self, "_content_h", 0) > getattr(self, "_viewport_h", 0) + 2
+
+    def _sync_scroll(self, viewport: int, content: int) -> None:
+        """内容不够一屏时把滚动区设成视口大小——否则能一直往上蹭。"""
+        self._viewport_h = viewport
+        self._content_h = content
+        height = max(content, viewport, 1)
+        self.configure(scrollregion=(0, 0, self.winfo_width(), height))
+        if len(self.rows) != getattr(self, "_last_rows", -1):
+            self._last_rows = len(self.rows)
+            self.yview_moveto(0)
 
     def _draw_row(self, row: service.Row, y: int, row_h: int, width: int, xs: list[int]) -> None:
         now = self.now
@@ -169,6 +182,12 @@ class TaskList(tk.Canvas):
                 self, 4, y + 2, width - 4, y + row_h - 2, int(theme.RADIUS_SM * self.scale),
                 fill=bg, outline=bg, tags=(tag, "bgr"),
             )
+
+        # 整行命中区：即使没悬停也要有 item，否则列与列之间的空白点不中
+        self.create_rectangle(
+            0, y, width, y + row_h,
+            fill=theme.CARD_BG, outline="", tags=(tag, "hit"),
+        )
 
         center_y = y + row_h / 2
         widths = self._widths()
@@ -253,14 +272,13 @@ class TaskList(tk.Canvas):
                     fill=theme.DANGER, font=self._f_bold, tags=(tag,),
                 )
         elif key == "stars":
-            # 按到期时间排序后编号：最快到期的叫「1 级」；最多显示两级，其余折成 +N
+            # 只写最近的那一档（今天 / 这周 / 自定义），多出来的折成 +N
             ranked = sorted(row.stars, key=lambda st: st.expires_at)
-            parts = [
-                f"{index}级 {fmt.fmt_remaining(st.expires_at, now)}"
-                for index, st in enumerate(ranked[:2], start=1)
-            ]
-            if len(ranked) > 2:
-                parts.append(f"+{len(ranked) - 2}")
+            if not ranked:
+                return
+            parts = [f"{ranked[0].level.label} {fmt.fmt_remaining(ranked[0].expires_at, now)}"]
+            if len(ranked) > 1:
+                parts.append(f"+{len(ranked) - 1}")
             text = self._fit(" · ".join(parts), w - int(48 * self.scale), self._f_small)
             self.create_text(
                 txt_x, cy, text=text, anchor=anchor_pos,

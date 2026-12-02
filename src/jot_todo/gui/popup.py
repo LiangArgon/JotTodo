@@ -209,11 +209,11 @@ class DetailPopup(RoundedPopup):
                 body, text="（还没有许过承诺）", bg=theme.CARD_BG, fg=theme.FAINT,
                 font=theme.font(9), anchor="w",
             ).pack(fill="x", pady=(int(2 * s), 0))
-        # 按到期时间排名：最快到期的叫 1 级
-        for rank, star in enumerate(sorted(stars, key=lambda st: st.expires_at), start=1):
+        # 按到期时间排序：最近的一条排最前，写清楚是「今天 / 这周 / 自定义」
+        for star in sorted(stars, key=lambda st: st.expires_at):
             line = (
-                f"{rank}级  L{int(star.level)}「{star.level.label}」"
-                f"  {fmt.fmt_dt(star.set_at)} → {fmt.fmt_dt(star.expires_at)}"
+                f"{star.level.label}  "
+                f"{fmt.fmt_dt(star.set_at)} → {fmt.fmt_dt(star.expires_at)}"
                 f"  {fmt.fmt_result(star.result)}"
             )
             if star.result.value == "active":
@@ -226,8 +226,13 @@ class DetailPopup(RoundedPopup):
 
         tk.Frame(body, bg=theme.BORDER_SOFT, height=1).pack(fill="x", pady=int(8 * s))
 
+        # 星标行：左边选档位，「撤回承诺」靠右并留出距离
         stars_row = tk.Frame(body, bg=theme.CARD_BG)
         stars_row.pack(fill="x")
+        RoundButton(
+            stars_row, "撤回承诺", lambda: self._run("unstar"), kind="secondary",
+            scale=s, height=26, pad_x=10, bg=theme.CARD_BG,
+        ).pack(side="right", padx=(int(18 * s), 0))
         tk.Label(
             stars_row, text="星标为", bg=theme.CARD_BG, fg=theme.MUTED, font=theme.font(9)
         ).pack(side="left", padx=(0, int(6 * s)))
@@ -237,12 +242,15 @@ class DetailPopup(RoundedPopup):
                 scale=s, height=26, pad_x=10, bg=theme.CARD_BG,
             ).pack(side="left", padx=(0, int(4 * s)))
 
+        # 最后一行：完成相关在左，编辑/删除在右
         ops_row = tk.Frame(body, bg=theme.CARD_BG)
         ops_row.pack(fill="x", pady=(int(8 * s), 0))
-        for text, action in (
-            ("打钩", "done"), ("取消打钩", "undone"), ("撤回承诺", "unstar"),
-            ("编辑", "edit"), ("删除", "remove"),
-        ):
+        for text, action in (("删除", "remove"), ("编辑", "edit")):
+            RoundButton(
+                ops_row, text, lambda a=action: self._run(a), kind="secondary",
+                scale=s, height=26, pad_x=10, bg=theme.CARD_BG,
+            ).pack(side="right", padx=(int(4 * s), 0))
+        for text, action in (("打钩", "done"), ("取消打钩", "undone")):
             RoundButton(
                 ops_row, text, lambda a=action: self._run(a), kind="secondary",
                 scale=s, height=26, pad_x=10, bg=theme.CARD_BG,

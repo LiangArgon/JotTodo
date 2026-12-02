@@ -134,7 +134,7 @@ class GuiSmoke(unittest.TestCase):
             top.destroy()
         joined = " ".join(texts)
         self.assertIn("承诺记录", joined)
-        self.assertIn("L1", joined)
+        self.assertIn("今天", joined)  # 档位用「今天 / 这周」这类具体时间，而不是「1 级」
 
     def test_filter_labels(self) -> None:
         self.assertIn("当前待办", self.app.filter_chips)
@@ -162,21 +162,26 @@ class GuiSmoke(unittest.TestCase):
         self.assertEqual(task_id, "1")
         self.assertEqual(part, "chip")
 
-    def test_level_filter_by_promise_count(self) -> None:
-        """「当前待办」默认 1 级；选 2 级只留下有两条承诺的条目。"""
+    def test_level_filter_by_promise_tier(self) -> None:
+        """「当前待办 · 今天」只留下一档为「今天」的条目。"""
         self.add("a")
-        self.app.on_star(1, "1")
-        self.app.on_star(2, "1")       # 两条承诺
+        self.app.on_star(1, "1")          # 今天
         self.app.on_filter("当前待办")
-        self.app.level_var.set("1级")
-        self.app.refresh()
-        self.assertEqual(len(self.app.rows), 1)
-
-        self.add("b")
-        self.app.on_star(1, "2")       # b 只有一条
-        self.app.level_var.set("2级")
+        self.app.star_level = 1
         self.app.refresh()
         self.assertEqual([r.title for r in self.app.rows], ["a"])
+
+        self.add("b")
+        self.app.on_star(2, "2")          # 这周
+        self.app.star_level = 2
+        self.app.refresh()
+        self.assertEqual([r.title for r in self.app.rows], ["b"])
+
+    def test_level_chip_text_shows_tier(self) -> None:
+        """胶囊上写的是「当前待办 · 今天」，不是「1 级」。"""
+        chip = self.app.filter_chips["当前待办"]
+        self.assertIn("今天", chip.text)
+        self.assertNotIn("级", chip.text)
 
     def test_clicking_a_row_selects_it_and_enables_buttons(self) -> None:
         self.add("a")
