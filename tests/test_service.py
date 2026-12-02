@@ -62,6 +62,36 @@ class Phrases(unittest.TestCase):
         with Session.open(home=self.home, clock=FixedClock(t("2026-12-02 09:00"))) as s:
             self.assertEqual(service.phrases(s), ["a", "b"])
 
+    def test_new_task_becomes_a_phrase(self) -> None:
+        """记一条「高数」，语录库里就多一句「今天你高数了没」。"""
+        with Session.open(home=self.home, clock=FixedClock(t("2026-12-02 09:00"))) as s:
+            service.add(s, "高数")
+            items = service.phrases(s)
+        self.assertIn("今天你高数了没", items)
+
+    def test_phrase_added_once_only(self) -> None:
+        with Session.open(home=self.home, clock=FixedClock(t("2026-12-02 09:00"))) as s:
+            service.add(s, "高数")
+            service.add(s, "高数")
+            items = service.phrases(s)
+        self.assertEqual(items.count("今天你高数了没"), 1)
+
+    def test_long_title_not_turned_into_phrase(self) -> None:
+        long_title = "把计概大作业的实验报告和演示视频都整理好"
+        with Session.open(home=self.home, clock=FixedClock(t("2026-12-02 09:00"))) as s:
+            service.add(s, long_title)
+            items = service.phrases(s)
+        self.assertFalse(any("今天你" in p and long_title in p for p in items))
+
+    def test_existing_phrases_are_kept(self) -> None:
+        """追加新句子，不能把用户自己写的冲掉。"""
+        (self.home / "phrases.txt").write_text("我自己写的\n", encoding="utf-8")
+        with Session.open(home=self.home, clock=FixedClock(t("2026-12-02 09:00"))) as s:
+            service.add(s, "背单词")
+            items = service.phrases(s)
+        self.assertIn("我自己写的", items)
+        self.assertIn("今天你背单词了没", items)
+
 
 class ReportLayout(unittest.TestCase):
 

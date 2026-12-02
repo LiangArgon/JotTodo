@@ -671,6 +671,7 @@ class JotApp:
 
         def action(session: Session) -> str:
             outcome = service.add(session, title, ddl, self.imp_var.get(), est_min)
+            self.phrases = service.phrases(session)  # 新待办会变成一句语录
             text = f"已记下 #{outcome.task.task_id}「{outcome.task.title}」"
             if outcome.note:
                 text += f"  ⚠ {outcome.note}"

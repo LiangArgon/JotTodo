@@ -156,6 +156,11 @@ def add(session: Session, title: str, ddl: str | None = None,
         imp=int(imp),
         est_min=int(est) if est is not None else None,
     )
+    # 顺手把这条待办揉进语录库：「今天你 xxx 了没」
+    clean_title = str(title).strip()
+    if 1 <= len(clean_title) <= PHRASE_MAX_TITLE:
+        _remember_phrase(session, clean_title)
+
     task = session.state.task(task_id)
     return AddOutcome(
         task=task,
@@ -463,3 +468,27 @@ def phrases(session: Session) -> list[str]:
 
     picked = [line.strip() for line in lines if line.strip() and not line.strip().startswith("#")]
     return picked or list(DEFAULT_PHRASES)
+
+
+#: 记一条待办时，顺手往语录库塞一句「今天你 xxx 了没」
+PHRASE_TEMPLATE = "今天你{title}了没"
+#: 太长的标题塞进语录会变成一句话念不完，超过这个长度就不收了
+PHRASE_MAX_TITLE = 12
+
+
+def _remember_phrase(session: Session, title: str) -> None:
+    """把新待办揉进语录库；重复的不再加，写不进去也不影响记待办。"""
+    text = PHRASE_TEMPLATE.format(title=title)
+    path = session.store.home / PHRASES_FILE
+    phrases(session)  # 保证文件存在（第一次会自动创建）
+    try:
+        existing = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return
+    if any(line.strip() == text for line in existing):
+        return
+    try:
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(text + "\n")
+    except OSError:
+        return
