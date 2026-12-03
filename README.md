@@ -244,6 +244,25 @@ python -m unittest discover -s tests -t tests
 | `test_edge.py` | 边界与异常：半开区间掐点、跨零点/跨周分桶、空与超长标题、换行清洗、坏数据行、数据目录不可用、500 条数据性能 | 18 |
 | `test_gui.py` | 窗口能建、点行能选中、选中色不被命中框盖掉、「⋯」命中与详情面板、点应用内关闭弹层、档位筛选、预估按小时、表头三态排序 | 22 |
 
+### 复现验证（提交前自查）
+
+在**一个全新的空目录**里，只按上面「安装与运行」的步骤操作，不参考任何开发笔记：
+
+```bash
+git archive --format=zip --output=jot.zip v1.0.1   # 或直接下载仓库
+# 解压到空目录后：
+python -m unittest discover -s tests -t tests      # → OK（193 条）
+jot add "第一次使用" --ddl 明天下午 --est 1.5h      # → 记下，预估 90 分钟
+jot star 1 --level 1                                # → L1「今天」，显示剩余时间
+jot list                                            # → 一行，星标列显示 L1
+python examples/demo_step4.py                       # → 12 项手算核对全部一致
+python -m jot_todo gui                              # → 窗口正常打开，无报错
+```
+
+**这一步真的查出过问题**：`--est 1.5` 一开始被命令行拒绝（只认整数分钟），
+于是补上了 `1.5h` 这种写法，并修在 v1.0.1 里。所以「按 README 装一遍」不是形式，
+它抓到了一个只看代码看不出来的可用性缺陷。
+
 ### 手工核对表（验收判据 A9）
 
 `examples/demo_step4.py` 造了一个「一周内 4 次承诺」的场景，先打印手算结果，再跑 `jot report --week`，**逐项 assert**，数字对不上脚本就失败：
