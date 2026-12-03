@@ -256,7 +256,7 @@ python -m unittest discover -s tests -t tests
 在**一个全新的空目录**里，只按上面「安装与运行」的步骤操作，不参考任何开发笔记：
 
 ```bash
-git archive --format=zip --output=jot.zip v1.0.1   # 或直接下载仓库
+git archive --format=zip --output=jot.zip v1.1.0   # 或直接下载仓库
 # 解压到空目录后：
 python -m unittest discover -s tests -t tests      # → OK（193 条）
 jot add "第一次使用" --ddl 明天下午 --est 1.5h      # → 记下，预估 90 分钟
@@ -267,7 +267,7 @@ python -m jot_todo gui                              # → 窗口正常打开，�
 ```
 
 **这一步真的查出过问题**：`--est 1.5` 一开始被命令行拒绝（只认整数分钟），
-于是补上了 `1.5h` 这种写法，并修在 v1.0.1 里。所以「按 README 装一遍」不是形式，
+于是补上了 `1.5h` 这种写法，并修在 v1.0.1 里（后续的启动器改进进了 v1.1.0）。所以「按 README 装一遍」不是形式，
 它抓到了一个只看代码看不出来的可用性缺陷。
 
 ### 手工核对表（验收判据 A9）
