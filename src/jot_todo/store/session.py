@@ -59,18 +59,38 @@ class EventStore:
             return []
         events: list[dict[str, Any]] = []
         with self.events_path.open(encoding="utf-8") as fh:
-            for lineno, line in enumerate(fh, start=1):
-                line = line.strip()
+            for lineno, raw in enumerate(fh, start=1):
+                line = raw.strip()
                 if not line:
                     continue
                 try:
                     events.append(json.loads(line))
                 except json.JSONDecodeError as exc:
-                    # 坏行不能让整个日志作废：报出位置，其余照常读取（验收判据 A10）
+                    if not raw.endswith("\n"):
+                        # 最后一行没写完（写到一半断电 / 被杀进程）：那条命令本来就没成功，
+                        # 丢掉这半行即可；下次 append 前会把它截掉（见 _drop_torn_tail）
+                        break
+                    # 中间的坏行无法判断该怎么补：报出位置，交给人处理
                     raise ValueError(
                         f"{self.events_path} 第 {lineno} 行不是合法 JSON：{exc.msg}"
                     ) from None
         return events
+
+    def _drop_torn_tail(self) -> None:
+        """日志若不以换行结尾，说明最后一行没写完：截掉它，免得新事件接在半行后面。"""
+        if not self.events_path.exists():
+            return
+        with self.events_path.open("rb+") as fh:
+            fh.seek(0, os.SEEK_END)
+            size = fh.tell()
+            if size == 0:
+                return
+            fh.seek(size - 1)
+            if fh.read(1) == b"\n":
+                return
+            fh.seek(0)
+            data = fh.read()
+            fh.truncate(data.rfind(b"\n") + 1)
 
     # ---------- 写 ----------
 
@@ -78,6 +98,7 @@ class EventStore:
         if not events:
             return
         self.home.mkdir(parents=True, exist_ok=True)
+        self._drop_torn_tail()
         with self.events_path.open("a", encoding="utf-8", newline="\n") as fh:
             for event in events:
                 fh.write(json.dumps(event, ensure_ascii=False) + "\n")

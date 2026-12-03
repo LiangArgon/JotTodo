@@ -114,6 +114,27 @@ class InputBoundaries(Base):
             with self.assertRaises(service.InputError):
                 service.add(s, "   ")
 
+    def test_deleted_task_cannot_be_done_or_edited(self) -> None:
+        with self.session() as s:
+            service.add(s, "a")
+            service.remove(s, "1")
+        with self.session() as s:
+            for action in (
+                lambda: service.done(s, "1"),
+                lambda: service.edit(s, "1", title="b"),
+            ):
+                with self.assertRaises(service.InputError):
+                    action()
+
+    def test_deleted_done_task_cannot_be_undone(self) -> None:
+        with self.session() as s:
+            service.add(s, "a")
+            service.done(s, "1")
+            service.remove(s, "1")
+        with self.session() as s:
+            with self.assertRaises(service.InputError):
+                service.undone(s, "1")
+
     def test_long_title_accepted(self) -> None:
         title = "很长" * 100
         with self.session() as s:
@@ -187,12 +208,30 @@ class FileBoundaries(Base):
                 pass
         self.assertIn("2", str(ctx.exception))  # 报错里要有行号
 
+    def test_torn_last_line_is_dropped(self) -> None:
+        """最后一行没写完（断电 / 被杀进程）：丢掉半行照常打开，下次写入前截掉它。"""
+        with self.session() as s:
+            service.add(s, "a")
+        path = self.home / "events.jsonl"
+        good = path.read_bytes()
+        path.write_bytes(good + b'{"seq": 2, "kind": "task_a')
+        with self.session() as s:
+            self.assertEqual([t.title for t in s.state.visible_tasks()], ["a"])
+            service.add(s, "b")
+        with self.session() as s:
+            self.assertEqual([t.title for t in s.state.visible_tasks()], ["a", "b"])
+        self.assertTrue(path.read_bytes().startswith(good))
+        for line in path.read_text(encoding="utf-8").splitlines():
+            json.loads(line)  # 半行已被截掉，剩下每行都是完整 JSON
+
     def test_empty_week_report(self) -> None:
         with self.session() as s:
             report = service.report(s, "week")
             text = render(report, "week")
         self.assertIn("这一期没有记录", text)
         self.assertNotIn("|", text)
+        # 周报区间显示到本周日，而不是「（不含的）下周一」
+        self.assertIn("2026-11-30（周一） ～ 2026-12-06（周日）", text)
 
 
 class Scale(Base):

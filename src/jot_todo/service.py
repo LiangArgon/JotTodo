@@ -52,6 +52,14 @@ def _task(session: Session, task_id: str | int) -> Task:
         raise InputError(f"找不到任务 #{key}") from None
 
 
+def _live_task(session: Session, task_id: str | int) -> Task:
+    """同 `_task`，但拒绝已删除的任务：删掉的任务不该再被打钩、取消打钩或编辑。"""
+    task = _task(session, task_id)
+    if task.deleted:
+        raise InputError(f"#{task.task_id} 已删除，不能再操作")
+    return task
+
+
 def _settle(session: Session, star: Star, result: StarResult,
             settled_at: datetime | None, reason: str) -> None:
     session.emit(
@@ -239,7 +247,7 @@ def done(session: Session, task_id: str | int, at: str | None = None,
          spend: int | None = None) -> DoneOutcome:
     """打钩。`at` 用于补记：结算按「完成时刻」判，而不是打钩那一刻（DESIGN 4.3）。"""
     now = session.now()
-    task = _task(session, task_id)
+    task = _live_task(session, task_id)
     if task.done_at is not None:
         raise InputError(f"#{task.task_id} 已经完成了，要改完成时间请先取消打钩")
 
@@ -299,7 +307,7 @@ def done(session: Session, task_id: str | int, at: str | None = None,
 def undone(session: Session, task_id: str | int) -> list[StarChange]:
     """取消打钩。已过窗口的承诺改判为违约（DESIGN 4.4）。"""
     now = session.now()
-    task = _task(session, task_id)
+    task = _live_task(session, task_id)
     if task.done_at is None:
         raise InputError(f"#{task.task_id} 还没完成，不用取消")
 
@@ -326,7 +334,7 @@ def edit(session: Session, task_id: str | int, title: str | None = None,
          ddl: str | None = None, imp: int | None = None,
          est: int | None = None) -> EditOutcome:
     now = session.now()
-    task = _task(session, task_id)
+    task = _live_task(session, task_id)
 
     changes: list[tuple[str, object]] = []
     if title is not None:
