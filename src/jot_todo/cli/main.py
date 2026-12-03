@@ -373,6 +373,21 @@ HANDLERS: dict[str, Callable[[Session, argparse.Namespace], int]] = {
 # ----------------------------- 参数与入口 -----------------------------
 
 
+def est_value(text: str) -> int:
+    """`--est` 接受两种写法：`90` 是 90 分钟，`1.5h` 是 1.5 小时（=90 分钟）。"""
+    raw = str(text).strip().lower()
+    try:
+        if raw.endswith("h"):
+            return int(round(float(raw[:-1]) * 60))
+        if raw.endswith("m"):
+            return int(raw[:-1])
+        return int(raw)
+    except ValueError:
+        raise argparse.ArgumentTypeError(
+            "预估用时写 90（分钟）或 1.5h（小时）都可以"
+        ) from None
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog=PROG,
@@ -385,7 +400,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("title", help="待办内容")
     p.add_argument("--ddl", help="截止时间：4h / 今天 / 2026-12-05 / '2026-12-05 18:00'")
     p.add_argument("--imp", type=int, default=3, choices=range(1, 6), metavar="1-5", help="重要程度，默认 3")
-    p.add_argument("--est", type=int, help="预估用时（分钟）")
+    p.add_argument("--est", type=est_value, metavar="用时", help="预估用时：90（分钟）或 1.5h（小时）")
 
     p = sub.add_parser("list", help="看清单")
     p.add_argument("--star", action="store_true", help="只看有星标的")
@@ -418,7 +433,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--title", help="新的标题")
     p.add_argument("--ddl", help="新的截止时间（写法同 add）")
     p.add_argument("--imp", type=int, choices=range(1, 6), metavar="1-5", help="新的重要程度")
-    p.add_argument("--est", type=int, metavar="分钟", help="新的预估用时")
+    p.add_argument("--est", type=est_value, metavar="用时", help="新的预估用时：90（分钟）或 1.5h（小时）")
 
     p = sub.add_parser("rm", help="删掉（默认会先问一次）")
     p.add_argument("id")

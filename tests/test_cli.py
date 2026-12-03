@@ -79,6 +79,14 @@ class BasicFlow(CliCase):
         self.assertIn("★★★★☆", out)
         self.assertIn("90m", out)
 
+    def test_estimate_accepts_minutes_or_hours(self) -> None:
+        """`--est 90` 是 90 分钟，`--est 1.5h` 也是 90 分钟。"""
+        self.ok("add", "a", "--est", "90")
+        self.ok("add", "b", "--est", "1.5h")
+        self.assertEqual(self.detail("1")["estimate_minutes"], 90)
+        self.assertEqual(self.detail("2")["estimate_minutes"], 90)
+
+
     def test_add_parses_ddl(self) -> None:
         self.ok("add", "a", "--ddl", "明天")
         # 明天 = 12-03 23:59
