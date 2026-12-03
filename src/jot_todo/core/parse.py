@@ -379,16 +379,26 @@ def resolve(spec: str, now: datetime, forward: bool = True) -> Resolved:
             digits = minute_text.rstrip("分")
             minute = int(digits) if digits.isdigit() else _to_hour(digits)
 
-        if (evening or period_word in ("下午", "晚上")) and hour < 12:
+        roll_days = 0
+        if (evening or period_word == "晚上") and hour == 12:
+            # 「今晚12点」「晚上12点半」说的是午夜，不是中午：记为次日 00:xx
+            hour, roll_days = 0, 1
+        elif (evening or period_word in ("下午", "晚上")) and hour < 12:
             hour += 12
         elif period_word == "中午" and hour < 11:
             hour += 12
         elif period_word == "凌晨" and hour == 12:
             hour = 0
+        elif hour == 24 and minute == 0:
+            # 「24点」「明天24:00」= 次日零点
+            hour, roll_days = 0, 1
+
+        if not 0 <= hour <= 23 or not 0 <= minute <= 59:
+            raise ValueError(f"钟点超出范围：{spec.strip()!r}（小时 0–24，分钟 0–59）")
 
         moment = base.moment.replace(
-            hour=hour % 24, minute=minute, second=0, microsecond=0
-        )
+            hour=hour, minute=minute, second=0, microsecond=0
+        ) + timedelta(days=roll_days)
         note = base.note
         if forward and not date_part and moment < now:
             # 只说「8点」而今天 8 点已过 → 按明天算

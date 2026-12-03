@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
+
 from ..core.stats import Report
 
 WEEKDAYS = "一二三四五六日"
@@ -37,9 +39,10 @@ def render(report: Report, kind: str = "week") -> str:
     lines.append(f"JotTodo {label} · {report.title}")
     lines.append("")
     if kind == "week":
+        last = end - timedelta(days=1)  # end 是下周一零点（不含），显示本周日
         span = (
             f"{start:%Y-%m-%d}（周{WEEKDAYS[start.weekday()]}）"
-            f" ～ {end:%Y-%m-%d}（周{WEEKDAYS[end.weekday()]}）"
+            f" ～ {last:%Y-%m-%d}（周{WEEKDAYS[last.weekday()]}）"
         )
     else:
         span = f"{start:%Y-%m-%d} ～ {end:%Y-%m-%d}（不含）"

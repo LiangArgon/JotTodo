@@ -190,6 +190,19 @@ class RichWords(unittest.TestCase):
         self.assertTrue(resolved.has_note)
 
 
+    def test_midnight_is_not_noon(self) -> None:
+        """「今晚12点」是午夜，不是中午：记为次日 00:00（「晚上12点半」同理）。"""
+        self.check("今晚12点", "2026-12-03 00:00:00")
+        self.check("晚上12点", "2026-12-03 00:00:00")
+        self.check("今天晚上十二点半", "2026-12-03 00:30:00")
+        self.check("明天晚上12点", "2026-12-04 00:00:00")
+        self.check("中午12点", "2026-12-02 12:00:00")  # 中午不受影响
+
+    def test_hour_24_means_next_midnight(self) -> None:
+        self.check("明天24点", "2026-12-04 00:00:00")
+        self.check("24:00", "2026-12-03 00:00:00")
+
+
 class Unparsable(unittest.TestCase):
 
     def test_unknown_word(self) -> None:
@@ -199,6 +212,12 @@ class Unparsable(unittest.TestCase):
     def test_empty(self) -> None:
         with self.assertRaises(ValueError):
             parse.resolve("   ", WED)
+
+    def test_out_of_range_clock(self) -> None:
+        """25点、8:75 之类不能被悄悄折算成别的时刻。"""
+        for spec in ("25点", "明天25点", "8:75", "24:30"):
+            with self.assertRaises(ValueError, msg=spec):
+                parse.resolve(spec, WED)
 
     def test_naive_now(self) -> None:
         with self.assertRaises(ValueError):
