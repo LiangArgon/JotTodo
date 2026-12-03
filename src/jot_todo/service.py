@@ -32,6 +32,15 @@ class InputError(ValueError):
     """用户能看懂的业务错误。CLI 打印成一行，GUI 弹一个提示框。"""
 
 
+
+def clean_title(text: str) -> str:
+    """把标题里的换行、制表符压成单个空格。
+
+    标题会进 JSONL（一行一条），也会被画进界面的单行单元格；
+    里面混进换行会同时破坏这两处排版。
+    """
+    return " ".join(str(text).split())
+
 # ------------------------------------------------------------------ 工具
 
 
@@ -133,7 +142,8 @@ def add(session: Session, title: str, ddl: str | None = None,
         imp: int = 3, est: int | None = None) -> AddOutcome:
     """记一条。"""
     now = session.now()
-    if not str(title).strip():
+    clean = clean_title(title)
+    if not clean:
         raise InputError("内容不能为空")
     if not 1 <= int(imp) <= 5:
         raise InputError("重要程度必须在 1..5")
@@ -151,7 +161,7 @@ def add(session: Session, title: str, ddl: str | None = None,
     session.emit(
         TASK_ADD,
         task=task_id,
-        title=str(title).strip(),
+        title=clean,
         created_at=now.isoformat(),
         ddl=ddl_at.isoformat() if ddl_at else None,
         imp=int(imp),
@@ -320,9 +330,10 @@ def edit(session: Session, task_id: str | int, title: str | None = None,
 
     changes: list[tuple[str, object]] = []
     if title is not None:
-        if not str(title).strip():
+        cleaned = clean_title(title)
+        if not cleaned:
             raise InputError("标题不能为空")
-        changes.append(("title", str(title).strip()))
+        changes.append(("title", cleaned))
     if ddl is not None:
         changes.append(("ddl", _resolve(session, ddl, "--ddl").moment.isoformat()))
     if imp is not None:
