@@ -111,7 +111,12 @@ python examples/demo_step4.py
 - 适配高 DPI（否则 150% 缩放下字会糊、布局会被裁），窗口大小随屏幕自适应；
 - 界面测试用「建窗口 → 点按钮 → 断言表格内容」的方式跑，没有桌面环境时自动跳过。
 
-打开方式：双击 `jot-gui.cmd`，或 `jot gui` / `python -m jot_todo gui`。
+打开方式（推荐第一种）：
+
+- **双击桌面上的 `JotTodo` 快捷方式**——它指向 `pythonw.exe` + `jot-gui.pyw`，不开黑框，也不会被安全软件当成批处理脚本拦截；
+- 或双击仓库里的 `jot-gui.pyw`；
+- 或 `jot gui` / `python -m jot_todo gui`；
+- `jot-gui.cmd` 仍然可用，但部分安全软件会拦截 `.cmd`，所以不再作为首选。
 
 
 ---
