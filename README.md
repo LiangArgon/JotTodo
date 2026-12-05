@@ -106,7 +106,7 @@ python examples/demo_step3.py
 python examples/demo_step4.py
 ```
 
-> 想做成「对方没装 Python 也能双击运行」的 exe：见 [docs/PACKAGING.md](docs/PACKAGING.md)。
+> 想做成「对方没装 Python 也能双击运行」的免安装包：见 [docs/PACKAGING.md](docs/PACKAGING.md)（用 `--onedir` 打成文件夹，压成 zip 发给对方）。
 
 #### 第 6 步：图形界面
 

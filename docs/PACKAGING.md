@@ -33,11 +33,11 @@ pyinstaller --version
 
 ---
 
-## 二、一条命令打包
+## 二、一条命令打包（推荐 `--onedir`）
 
 ```powershell
 cd "<项目文件夹>"
-pyinstaller --noconfirm --clean --onefile --windowed `
+pyinstaller --noconfirm --clean --onedir --windowed `
   --name JotTodo `
   --icon docs/jottodo.ico `
   --paths src `
@@ -57,6 +57,34 @@ pyinstaller --noconfirm --clean --onefile --windowed `
 **产物**：`dist\JotTodo.exe`（约 12–25 MB，取决于 Python 版本）。
 
 ---
+
+## 关于 `--onefile` 的一个坑（本机实测）
+
+先试过 `--onefile`（单文件），双击后**没有窗口**，只弹一个标题为 `Error` 的对话框：
+
+```
+Failed to extract VCRUNTIME140.dll: failed to open target file!
+fopen: Permission denied
+```
+
+原因：`--onefile` 每次启动都要把自己解压到 `%TEMP%\_MEIxxxx`，
+这一步被安全软件/权限策略挡住了。换 `--onedir`（文件夹形态）后**直接正常**，
+而且启动更快、被杀软误报的概率也低。
+
+结论：
+
+| 形态 | 启动 | 体积 | 被拦风险 |
+|---|---|---|---|
+| `--onefile` | 每次解压，慢 1–2 秒 | 单文件 ~13 MB | 高（要写 %TEMP%） |
+| `--onedir` | 直接加载 | 文件夹 ~27 MB（压成 zip 12.8 MB） | 低 |
+
+发布时把 `dist\JotTodo\` 这个文件夹**整个压成 zip**：
+
+```powershell
+Compress-Archive -Path "dist\JotTodo\*" -DestinationPath "dist\JotTodo-v1.2.0-win64.zip"
+```
+
+用户解压后双击里面的 `JotTodo.exe` 即可，**不需要装 Python**。
 
 ## 三、验证
 
@@ -82,6 +110,7 @@ pyinstaller --noconfirm --clean --onefile --windowed `
 | 现象 | 原因 / 解决 |
 |---|---|
 | 双击后一闪而过 | 去掉 `--windowed` 重新打包，用命令行运行看报错 |
+| 弹出 `Error: Failed to extract VCRUNTIME140.dll ... Permission denied` | 用了 `--onefile` 且 %TEMP% 被拦；改用 `--onedir` |
 | `ModuleNotFoundError: tkinter` | 打包机的 Python 没装 tkinter；重装 Python 时勾选 tcl/tk |
 | 杀毒软件报毒 | PyInstaller 打的包常被误报（自解压结构）；加白名单，或改用 `--onedir` 并整体签名 |
 | 启动慢 1–2 秒 | `--onefile` 的正常代价；想快就换 `--onedir`（产物是文件夹） |
