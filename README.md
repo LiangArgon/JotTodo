@@ -5,6 +5,8 @@
 
 **状态：已完成，可运行（命令行 + 图形界面，204 条测试全过）。**
 
+- **发布页（下载即用）**：https://github.com/LiangArgon/JotTodo/releases/tag/v1.2.0
+
 详细设计见 [docs/DESIGN.md](docs/DESIGN.md)。
 
 ---
@@ -103,6 +105,8 @@ python examples/demo_step3.py
 ```bash
 python examples/demo_step4.py
 ```
+
+> 想做成「对方没装 Python 也能双击运行」的 exe：见 [docs/PACKAGING.md](docs/PACKAGING.md)。
 
 #### 第 6 步：图形界面
 
