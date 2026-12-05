@@ -147,30 +147,56 @@ python examples/demo_step4.py
 
 ## 3. 安装与运行
 
-### 环境
+### 方式一：直接下载（最省事，连 Python 都不用装）
 
-- Python 3.11+（开发用 3.12）
-- 第三方依赖：**无**（全部标准库）
+到 [Releases](https://github.com/LiangArgon/JotTodo/releases/tag/v1.2.0) 下载
+`JotTodo-v1.2.0-win64.zip`（约 13 MB），解压后**先去掉「来自网络」标记**：
 
-### 安装
+```powershell
+# 在解压出来的文件夹里执行一次
+Get-ChildItem -Recurse | Unblock-File
+```
 
-不需要安装。克隆下来就能跑：
+然后双击 `JotTodo.exe` 即可。
+
+> 若仍弹出「Windows 已保护你的电脑 / 发布者未知」，点 **更多信息 → 仍要运行**。
+> 这是 SmartScreen 对未签名程序的常规检查，不是病毒报警；
+> 原因与三种处理方式见 [docs/PACKAGING.md](docs/PACKAGING.md) 第八节。
+
+免安装版和源码版**写同一份数据**（`~/.jottodo/`），换着用不会丢。
+
+### 方式二：源码（需要 Python，推荐评阅与开发）
+
+环境：**Python 3.10+**（开发用 3.12），**零第三方依赖**，不需要 `pip install` 任何东西。
 
 ```bash
-git clone <仓库地址>
+git clone https://github.com/LiangArgon/JotTodo.git
 cd JotTodo
 ```
 
-三种启动方式，任选一种：
+不想用 git 的话，在 Releases 页下载 `Source code (zip)` 解压即可。
 
-| 方式 | 命令 | 说明 |
-|---|---|---|
-| 仓库自带启动脚本（Windows） | `jot.cmd add "写报告" --ddl 明天` | 零配置，脚本内部把 `src` 加进 `PYTHONPATH` |
-| 图形界面（双击） | `jot-gui.cmd` | 同一个启动器思路，打开窗口 |
-| 模块方式（任意系统） | `python -m jot_todo add "写报告" --ddl 明天` | 需要 `PYTHONPATH=src`（PowerShell：`$env:PYTHONPATH="src"`） |
-| 装成全局命令 | `python -m pip install -e .` 之后直接 `jot add ...` / `jot gui` | 装完在任何目录都能用 |
+| 做什么 | 怎么启动 |
+|---|---|
+| 图形界面（推荐） | 双击 `jot-gui.pyw`（不弹黑框；出错会弹提示框，不会「一闪就没」） |
+| 命令行 | `jot.cmd add "写报告" --ddl 明天`（零配置，脚本内部加好 `PYTHONPATH`） |
+| 模块方式（任意系统） | `python -m jot_todo add "写报告" --ddl 明天`（需 `$env:PYTHONPATH="src"`） |
+| 装成全局命令 | `python -m pip install -e .`，之后直接 `jot add ...` / `jot gui` |
 
-数据默认存在 `~/.jottodo/`，可用环境变量 `JOTTODO_HOME` 或 `--data-dir` 指到别处（试用时建议指到临时目录）。
+### 装完先自检
+
+```bash
+python -m unittest discover -s tests -t tests     # 204 条全部通过
+```
+
+### 数据在哪
+
+默认 `~/.jottodo/`（Linux/macOS 同）。可用环境变量 `JOTTODO_HOME` 或 `--data-dir` 指到别处，
+试用时建议指到临时目录，不会碰你真实的待办：
+
+```powershell
+$env:JOTTODO_HOME="$env:TEMP\jot_try"
+```
 
 ### 最小使用示例
 
