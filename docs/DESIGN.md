@@ -1,6 +1,6 @@
 # JotTodo 设计文档
 
-> 版本：v0.2（第 0 步：口径冻结 · 修订一）
+> 版本：v1.2（对应 tag v1.2.0；文档随实现同步更新，修订记录见文末）
 > 本文件是**开发与阅卷的唯一依据**。代码以本文档为准；文档与代码冲突时，先改文档再改代码。
 > 修改本文档的「星标定义」「统计口径」「不做的事」三节需要项目负责人（用户）确认。
 
@@ -31,6 +31,9 @@
 | v0.7 | **删除任务不再计违约**（结算为 `cancelled`，与手动取消同类）；违约只剩「到期没做完」一种；`rm` 确认接受 `1/0` | 用户要求 |
 | v0.8 | 第 4 步实现：`report` 周报/月报、`config --stats`、`list` 新增违约列；补充 ddl 分桶口径（按 ddl 所在桶） | 实现修订 |
 | v0.9 | 第 6 步实现图形界面（Tkinter，零依赖）：抽出 `service` 业务层供 CLI 与 GUI 共用；输出格式化移入 `text/`；界面不再列进「不做清单」 | 用户要求 |
+| v1.0 | 界面按 DeepSeek Harness 的设计令牌重做（圆角、品牌蓝、中性色阶）；列表改为 Canvas 自绘，支持每行「⋯」与右键菜单 | 用户要求 |
+| v1.1 | 新增 `jot-gui.pyw`（pythonw 启动，不弹黑框）与桌面快捷方式；README 明确面向人群，AI 声明补「功能总设计 / 星标任务」 | 用户要求 |
+| v1.2 | 按评阅意见修复 6 处（晚12点/24点/25点、删除后禁操作、日志半行、补记早于承诺、周报区间）；清单查询改一次扫描（2000 条约 164ms → 7ms）；USAGE 去硬编码路径 | 评阅反馈 |
 | v1.0 | 界面按 DeepSeek Harness 的设计令牌重做（圆角 8/12、浅灰底 #F5F6FC、品牌蓝 #4D6BFE、中性色阶）；列表改为 Canvas 自绘，支持每行「⋯」与右键菜单 | 用户要求 |
 
 ---
@@ -434,11 +437,13 @@ JotTodo/
 │   ├── store/       # session.py：events.jsonl + snapshot.json + config.json
 │   ├── text/        # 输出格式化：fmt.py 表格、report.py 报告排版（只排版不算账）
 │   ├── cli/         # main.py 参数解析与命令分发
-│   ├── gui/         # app.py Tkinter 窗口
+│   ├── gui/         # 界面层：app.py 主窗口、picker.py 时间选择、popup.py 圆角弹层、
+│   │                #          theme.py 设计令牌、widgets.py 自绘列表、guide.py 指南正文
 │   └── __main__.py
-├── tests/           # core / service / cli / gui 四类用例
-├── examples/        # 演示脚本与真实会话记录
-├── docs/            # 本文件、USAGE.md、截图、KNOWN_ISSUES.md
+├── tests/           # core / service / cli / gui / 边界 / 评阅回归 六类用例
+├── examples/        # demo_step1/3/4、bench_rows.py（性能实验）、真实会话记录
+├── docs/            # 本文件、USAGE.md、KNOWN_ISSUES.md、PACKAGING.md（打包）、
+│                    # RELEASE_v1.2.0.md（发布说明）、截图
 ├── README.md
 ├── LICENSE
 ├── pyproject.toml

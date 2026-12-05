@@ -287,7 +287,7 @@ python -m unittest discover -s tests -t tests
 在**一个全新的空目录**里，只按上面「安装与运行」的步骤操作，不参考任何开发笔记：
 
 ```bash
-git archive --format=zip --output=jot.zip v1.1.0   # 或直接下载仓库
+git archive --format=zip --output=jot.zip v1.2.0   # 或直接下载仓库
 # 解压到空目录后：
 python -m unittest discover -s tests -t tests      # → OK（204 条）
 jot add "第一次使用" --ddl 明天下午 --est 1.5h      # → 记下，预估 90 分钟

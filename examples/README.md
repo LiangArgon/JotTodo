@@ -8,12 +8,18 @@
 | `demo_step3.py` | 第 3 步演示：承诺过期被判违约后，用 `done --at 今天中午` 补记完成时间，改判为达成（验收判据 A13）；顺带展示删除保护 |
 | `demo_step4.py` | 第 4 步演示：一周内 4 次承诺的周报，先打印手算结果再跑程序，逐项 assert（验收判据 A9） |
 | `session_step2.md` | 第 2 步的一段真实终端会话（原样记录，非示意） |
+| `bench_rows.py` | 清单一页的耗时实验：500/1000/2000 条各测一次，验证「一次扫描星标」是线性增长（评阅建议补的计时实验） |
 
-后续规划（对应作业「复现条件」要求）：
+运行方式：
 
-1. 示例输入：一份 `events.jsonl` 样例；
-2. 期望输出：对应命令的 stdout 快照；
-3. 演示步骤：按顺序执行哪几条命令。
+```powershell
+python examples\demo_step1.py     # 星标到期自动结算
+python examples\demo_step3.py     # 补记改判
+python examples\demo_step4.py     # 周报能手算核对（12 项 assert）
+python examples\bench_rows.py     # 清单查询的耗时曲线
+```
+
+前三个脚本都用假时钟、数据写在系统临时目录，不会碰你的 `~/.jottodo`。
 
 用途：
 

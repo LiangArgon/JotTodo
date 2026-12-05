@@ -4,10 +4,10 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "jottodo"
-version = "0.1.0"
+version = "1.2.0"
 description = "把「这段时间内我要做完」做成有到期时刻的承诺，到期未完成自动结算并记账"
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.10"
 license = { text = "MIT" }
 dependencies = []
 
