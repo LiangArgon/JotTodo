@@ -29,3 +29,8 @@ htmlcov/
 *.log
 # Windows 快捷方式（每台机器路径不同）
 *.lnk
+
+# PyInstaller 构建产物
+build/
+dist/
+*.spec
