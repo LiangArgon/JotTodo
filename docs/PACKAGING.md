@@ -154,3 +154,22 @@ if __name__ == "__main__":
 ```powershell
 pyinstaller --noconfirm --clean --onefile --console --name jot --paths src jot_cli_entry.py
 ```
+
+---
+
+## 八、SmartScreen 提示怎么处理
+
+未签名的 exe 在别人电脑上首次运行，会弹「Windows 已保护你的电脑 / 发布者未知」。
+
+| 情况 | 处理 |
+|---|---|
+| 从浏览器下载的 zip 解压出来的 | 在解压目录执行 `Get-ChildItem -Recurse | Unblock-File`，去掉 Mark-of-the-Web |
+| 仍提示 | 点「更多信息」→「仍要运行」 |
+| 自己本地打包的 exe | 本来就没有 MOTW，属性里也没有「解除锁定」；只能点「仍要运行」，或关闭「检查应用和文件」 |
+| 想彻底不提示 | 只有代码签名证书（EV，约千元/年）；自签名没用 |
+
+关掉 SmartScreen 的应用检查：设置 → 隐私和安全性 → Windows 安全中心 →
+应用和浏览器控制 → 基于声誉的保护 → 设置 → 关闭「检查应用和文件」。
+（可逆，但会同时降低其它程序的保护。）
+
+**所以发布时建议两种都给**：源码 zip（零提示）+ exe zip（需一次点击）。
