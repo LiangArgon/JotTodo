@@ -74,6 +74,18 @@ class StarBook:
             key=lambda s: s.set_at,
         )
 
+    def active_by_task(self, now: datetime) -> dict[str, list[Star]]:
+        """一次扫描，按任务分好组。
+
+        清单页要给每个任务找它的有效星标；逐个任务去扫全表是 O(任务×星标)，
+        2000 条时会明显变慢。这里只扫一遍，O(星标)。
+        """
+        grouped: dict[str, list[Star]] = {}
+        for star in self._stars.values():
+            if is_active(star, now):
+                grouped.setdefault(star.task_id, []).append(star)
+        return grouped
+
     def active_for_task(self, task_id: str, now: datetime) -> list[Star]:
         """某任务此刻仍然有效的星标（可能有多条，对应多等级并存）。"""
         return [s for s in self.for_task(task_id) if is_active(s, now)]

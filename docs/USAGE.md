@@ -4,14 +4,58 @@
 
 ---
 
+## 0. 先把项目拿到本地
+
+下面三种方式任选一种。**别人的电脑上没有你那个文件夹**，所以下面凡是出现
+`<项目文件夹>` 的地方，都换成你自己实际存放的位置（例如 `C:\Users\你的名字\Desktop\JotTodo`）。
+
+### 方式 A：下载 ZIP（最简单，不用装 git）
+
+1. 打开 https://github.com/LiangArgon/JotTodo
+2. 点绿色 **Code** → **Download ZIP**
+3. 解压到任意位置，比如 `C:\Users\你的名字\Desktop\JotTodo`
+
+### 方式 B：git clone（推荐，以后能一键更新）
+
+```powershell
+cd "$env:USERPROFILE\Desktop"
+git clone https://github.com/LiangArgon/JotTodo.git
+```
+
+会得到 `C:\Users\你的名字\Desktop\JotTodo`。
+
+### 方式 C：GitHub Desktop
+
+装好 GitHub Desktop → `File → Clone repository` → 填 `LiangArgon/JotTodo` → 选个本地目录。
+
+### 确认 Python 可用
+
+```powershell
+python --version
+```
+
+要 **3.10 或更高**。如果提示「无法识别」，去 python.org 装最新版，安装时勾选
+`Add python.exe to PATH`。本项目**零第三方依赖**，不用 `pip install` 任何东西。
+
+### 先自检一下
+
+```powershell
+cd "<项目文件夹>"
+python -m unittest discover -s tests -t tests
+```
+
+看到 `OK` 就说明环境没问题，可以往下看了。
+
+---
+
 ## 1. 在哪里敲：先打开一个终端窗口
 
 ### 方法 A（推荐，不用打那串中文路径）
 
-1. 打开资源管理器，进到 `D:\User\Desktop\学习资料\计概\计概大作业\JotTodo`
+1. 打开资源管理器，进到你的 `<项目文件夹>`（就是刚才解压/clone 出来的那个 JotTodo 文件夹）
 2. 点一下**地址栏**（就是显示路径的那一长条），把里面的字全删掉
 3. 输入 `powershell`，回车
-4. 会弹出一个窗口，提示符是 `PS D:\User\Desktop\学习资料\计概\计概大作业\JotTodo>`
+4. 会弹出一个窗口，提示符是 `PS <项目文件夹>>`
 
 看到这个提示符，就说明你已经站在项目目录里了，可以开始敲。
 
@@ -21,7 +65,7 @@
 2. 敲这一行（注意引号是英文的）：
 
 ```powershell
-cd "D:\User\Desktop\学习资料\计概\计概大作业\JotTodo"
+cd "<项目文件夹>"
 ```
 
 ### 怎么确认自己在对的地方（**这一步最容易错，务必看**）
@@ -29,8 +73,8 @@ cd "D:\User\Desktop\学习资料\计概\计概大作业\JotTodo"
 看提示符**最后一段**是不是 `JotTodo`：
 
 ```
-PS D:\User\Desktop\学习资料\计概\计概大作业\JotTodo>     ✅ 对了，可以开始
-PS D:\User\Desktop\学习资料\计概\计概大作业>             ❌ 差一层，敲 cd JotTodo
+PS <项目文件夹>>     ✅ 对了，可以开始
+PS C:\Users\你的名字\Desktop>             ❌ 差一层，敲 cd JotTodo
 PS C:\Users\你的用户名>                                  ❌ 差很远，见方法 B
 ```
 
@@ -252,7 +296,8 @@ PowerShell 支持在启动时加载一段自己的脚本（`$PROFILE`）。在�
 
 ```powershell
 New-Item -ItemType Directory -Force -Path (Split-Path $PROFILE) | Out-Null
-Add-Content -Path $PROFILE -Value 'function jot { & "D:\User\Desktop\学习资料\计概\计概大作业\JotTodo\jot.cmd" @args }' -Encoding utf8
+Add-Content -Path $PROFILE -Value 'function jot { & "<项目文件夹>\jot.cmd" @args }' -Encoding utf8
+# 把上面那行里的 <项目文件夹> 换成你的真实路径（例如 C:\Users\你的名字\Desktop\JotTodo）
 . $PROFILE
 ```
 
@@ -374,13 +419,18 @@ $env:JOTTODO_HOME="$env:TEMP\jot_try"
 
 ---
 
-## 10. 现在还不能做的事（后面几步会补）
+## 10. 明确不做的事
 
-| 想做的事 | 状态 |
+下面这些是范围外的取舍，不是「还没做完」：
+
+| 不做 | 原因 |
 |---|---|
-| 图形界面（点按钮而不是敲命令） | 第 6 步（可选） |
+| 重复任务（每天 / 每周） | 与承诺结算交叉后边界爆炸，收益小 |
+| 手机 App | 打包与真机调试成本高，作业也不要求 |
+| 云同步 / 多账号 | 与「本地个人承诺追踪」的定位不符 |
+| 系统通知推送 | 需要常驻进程，与「无后台进程」冲突 |
 
-已经能用的：完整中文时间词条、`done --at` 补记、`edit`、`rm`、删除保护、周报月报、统计开关。
+图形界面已经有了（见第 12 节）。
 
 ---
 

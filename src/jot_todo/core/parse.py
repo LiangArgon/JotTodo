@@ -379,16 +379,25 @@ def resolve(spec: str, now: datetime, forward: bool = True) -> Resolved:
             digits = minute_text.rstrip("分")
             minute = int(digits) if digits.isdigit() else _to_hour(digits)
 
-        if (evening or period_word in ("下午", "晚上")) and hour < 12:
+        # 12 点在傍晚语境里是「次日 0 点」：晚上12点、今晚12点
+        if hour == 12 and (evening or period_word == "晚上"):
+            hour = 24
+        elif (evening or period_word in ("下午", "晚上")) and hour < 12:
             hour += 12
         elif period_word == "中午" and hour < 11:
             hour += 12
         elif period_word == "凌晨" and hour == 12:
             hour = 0
 
+        # 24 点是合法的（次日 0 点），25 点以上没有任何意义——不能悄悄折回去
+        if hour > 24:
+            raise ValueError(f"没有 {hour} 点这种时间：{spec!r}")
+
         moment = base.moment.replace(
             hour=hour % 24, minute=minute, second=0, microsecond=0
         )
+        if hour == 24:
+            moment += timedelta(days=1)
         note = base.note
         if forward and not date_part and moment < now:
             # 只说「8点」而今天 8 点已过 → 按明天算

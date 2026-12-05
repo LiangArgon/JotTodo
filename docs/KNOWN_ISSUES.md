@@ -27,11 +27,11 @@
 
 ## 二、工程与运行环境
 
-### 4. `pip install -e .` 未在本机验证
+### 4. `pip install -e .`（本机未验证，评阅者在 Linux 上装通了）
 
 - **现象**：README 里写了这条安装方式，但本机 Python 3.14 没装 `setuptools`，pypi 也不可达，实际没跑通。
 - **影响**：用户可能照着装失败。
-- **现状**：仓库自带 `jot.cmd` / `jot-gui.cmd`（纯 `PYTHONPATH`，零依赖）是**已验证**的启动方式；`pip install` 那条路径属于「设计上支持、本机未验证」。
+- **现状**：仓库自带 `jot.cmd` / `jot-gui.cmd` / `jot-gui.pyw` 是**已验证**的启动方式；`pip install -e .` 在本机（Windows，缺 setuptools、pypi 不可达）没跑通，但评阅者在 Linux 虚拟环境里装通并跑过了测试，所以这条路径是可行的。
 
 ### 5. 两个进程同时写会互相覆盖
 

@@ -138,6 +138,12 @@ class Row:
 # ------------------------------------------------------------------ 动作
 
 
+def _ensure_alive(task: Task) -> None:
+    """已删除的任务不该还能打钩、改内容——否则历史记录会自相矛盾。"""
+    if task.deleted:
+        raise InputError(f"#{task.task_id} 已经删除了，不能再操作")
+
+
 def add(session: Session, title: str, ddl: str | None = None,
         imp: int = 3, est: int | None = None) -> AddOutcome:
     """记一条。"""
@@ -240,6 +246,7 @@ def done(session: Session, task_id: str | int, at: str | None = None,
     """打钩。`at` 用于补记：结算按「完成时刻」判，而不是打钩那一刻（DESIGN 4.3）。"""
     now = session.now()
     task = _task(session, task_id)
+    _ensure_alive(task)
     if task.done_at is not None:
         raise InputError(f"#{task.task_id} 已经完成了，要改完成时间请先取消打钩")
 
@@ -256,6 +263,16 @@ def done(session: Session, task_id: str | int, at: str | None = None,
                 f"完成时刻不能早于任务创建时刻"
                 f"（这条记于 {task.created_at:%m-%d %H:%M}，"
                 f"{at} 解析得到 {done_at:%m-%d %H:%M}）"
+            )
+        # 也不能早于「许下承诺」的时刻：先做完再许诺，不算兑现承诺
+        earliest = min(
+            (st.set_at for st in session.state.stars.for_task(task.task_id)),
+            default=None,
+        )
+        if earliest is not None and done_at < earliest:
+            raise InputError(
+                f"完成时刻早于你许下承诺的时刻（承诺立于 {earliest:%m-%d %H:%M}）——"
+                "先做完再许诺不算兑现"
             )
     else:
         done_at = now
@@ -300,6 +317,7 @@ def undone(session: Session, task_id: str | int) -> list[StarChange]:
     """取消打钩。已过窗口的承诺改判为违约（DESIGN 4.4）。"""
     now = session.now()
     task = _task(session, task_id)
+    _ensure_alive(task)
     if task.done_at is None:
         raise InputError(f"#{task.task_id} 还没完成，不用取消")
 
@@ -327,6 +345,7 @@ def edit(session: Session, task_id: str | int, title: str | None = None,
          est: int | None = None) -> EditOutcome:
     now = session.now()
     task = _task(session, task_id)
+    _ensure_alive(task)
 
     changes: list[tuple[str, object]] = []
     if title is not None:
@@ -379,13 +398,14 @@ def rows(session: Session, include_done: bool = False,
     """清单数据：已按要求排好序，界面层只管显示。"""
     now = session.now()
     tasks = [t for t in session.state.visible_tasks() if include_done or t.done_at is None]
+    active_map = session.state.stars.active_by_task(now)  # 只扫一遍星标
     if only_starred:
-        tasks = [t for t in tasks if session.state.stars.active_for_task(t.task_id, now)]
+        tasks = [t for t in tasks if active_map.get(t.task_id)]
 
     breach_counts = stats.task_breach_counts(session.state) if session.stats_enabled else {}
 
     def sort_key(task: Task):
-        active = session.state.stars.active_for_task(task.task_id, now)
+        active = active_map.get(task.task_id, [])
         soonest = min((s.expires_at for s in active), default=None)
         risk = (soonest - now).total_seconds() if soonest else float("inf")
         ddl = (task.ddl - now).total_seconds() if task.ddl else float("inf")
@@ -394,7 +414,7 @@ def rows(session: Session, include_done: bool = False,
 
     out: list[Row] = []
     for task in sorted(tasks, key=sort_key):
-        active = session.state.stars.active_for_task(task.task_id, now)
+        active = active_map.get(task.task_id, [])
         status = "已完成" if task.done_at else ("已删除" if task.deleted else "未完成")
         out.append(
             Row(

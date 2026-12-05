@@ -57,19 +57,28 @@ class EventStore:
     def _read_events(self) -> list[dict[str, Any]]:
         if not self.events_path.exists():
             return []
+        raw = self.events_path.read_text(encoding="utf-8")
+        # 断电/被杀进程会留下「写到一半」的最后一行；它不该让整个程序打不开。
+        # 只有「文件末尾没有换行」的那一行才当截断处理，中间的坏行仍然报错。
+        ends_clean = raw.endswith("\n")
+        lines = raw.splitlines()
+
         events: list[dict[str, Any]] = []
-        with self.events_path.open(encoding="utf-8") as fh:
-            for lineno, line in enumerate(fh, start=1):
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    events.append(json.loads(line))
-                except json.JSONDecodeError as exc:
-                    # 坏行不能让整个日志作废：报出位置，其余照常读取（验收判据 A10）
-                    raise ValueError(
-                        f"{self.events_path} 第 {lineno} 行不是合法 JSON：{exc.msg}"
-                    ) from None
+        for index, line in enumerate(lines, start=1):
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                events.append(json.loads(line))
+            except json.JSONDecodeError as exc:
+                is_last = index == len(lines)
+                if is_last and not ends_clean:
+                    self._truncated_tail = True
+                    break
+                # 坏行不能让整个日志作废：报出位置，其余照常读取（验收判据 A10）
+                raise ValueError(
+                    f"{self.events_path} 第 {index} 行不是合法 JSON：{exc.msg}"
+                ) from None
         return events
 
     # ---------- 写 ----------
@@ -78,12 +87,24 @@ class EventStore:
         if not events:
             return
         self.home.mkdir(parents=True, exist_ok=True)
+        if getattr(self, "_truncated_tail", False):
+            self._repair_tail()
         with self.events_path.open("a", encoding="utf-8", newline="\n") as fh:
             for event in events:
                 fh.write(json.dumps(event, ensure_ascii=False) + "\n")
 
         if last_seq - self._snapshot_seq() >= SNAPSHOT_EVERY:
             self.write_snapshot(state, last_seq)
+
+    def _repair_tail(self) -> None:
+        """把上次写坏的半行截掉，保证后续事件从干净的一行开始。"""
+        raw = self.events_path.read_text(encoding="utf-8")
+        if not raw:
+            return
+        cut = raw.rfind("\n")
+        keep = raw[: cut + 1] if cut >= 0 else ""
+        self.events_path.write_text(keep, encoding="utf-8")
+        self._truncated_tail = False
 
     def write_snapshot(self, state: State, last_seq: int) -> None:
         self.home.mkdir(parents=True, exist_ok=True)
